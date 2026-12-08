@@ -111,7 +111,7 @@ const SECONDARY_TEXT: [u8; 3] = [0x70, 0x70, 0x78]; // (112, 112, 120)
 const UPTIME_PX: f32 = 11.0;
 // Fraction of the panel height (22/150 and 107/150, scaled by 118/150).
 const UPTIME_TOP_FRAC: f32 = 0.1466;
-const LABEL_PX: f32 = 12.5;
+const LABEL_PX: f32 = design::T_BODY; // design token 11.5 (was 12.5)
 const LABEL_TOP_FRAC: f32 = 0.7136;
 const ICON_PX: f32 = 14.3;
 const CENTRE_ICON_PX: f32 = 18.1;

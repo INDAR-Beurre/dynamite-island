@@ -168,7 +168,7 @@ const CHIP_Y: f32 = 21.0;
 const CHIP_W: f32 = 56.0;
 const CHIP_H: f32 = 20.0;
 const CHIP_R: f32 = 10.0;
-const CHIP_PX: f32 = 11.0;
+const CHIP_PX: f32 = crate::design::T_BODY; // design token 11.5 (was 11.0)
 const CHIP_LABEL: &str = "anime";
 
 /// Thumbnail geometry (iter13 spec; see header table).

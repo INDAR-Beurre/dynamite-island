@@ -365,8 +365,12 @@ fn accent_glyph() -> (u8, u8, u8) {
 /// (SURF2 disc, tertiary glyph). State is the only variable — no
 /// per-tile green/blue tints.
 fn tile_state_colors(on: bool) -> ((u8, u8, u8), (u8, u8, u8)) {
+    // iter133: no more saturated accent discs. A quick-settings tile is a
+    // quiet surface with an accent-tinted well, not four glowing buttons —
+    // the filled circles were the loudest "generated dashboard" tell in the
+    // panel. On = accent wash + accent glyph, off = surface + muted glyph.
     let (disc, ink) = if on {
-        (design::ACCENT, design::ON_ACCENT)
+        (design::ACCENT_WASH, design::ACCENT)
     } else {
         (design::SURF2, design::INK3)
     };
@@ -455,13 +459,14 @@ const TRACK_R: f32 = 18.0;
 /// iter85: thumb Ø30 — chunkier than the old (nonexistent) knob, but
 /// smaller than the 36 px track, so it never protrudes above/below
 /// the bar; clamped inside the track by `thumb_cx()`.
-/// iter107: Ø30 -> Ø28, and the clamp is gone (`thumb_cx()` spans
-/// the full track, so the rendered centre matches the live value at
-/// 0% and 100% too). Ø28 is the largest thumb that still never leaves
-/// the PANEL: at 0% it spans [track.x - 14, track.x + 14] = [0, 28]
-/// (flush with the panel edge), at 100% [376, 404] — clear of the
-/// end-button chevron, whose ink starts ~405.1. Ø30 would poke 1 px
-/// past the panel edge at 0% (a white sliver on the wallpaper).
+/// iter107: Ø30 -> Ø28 so the 4 px sliver rows above/below the thumb
+/// keep the square-ended fill measurable (TRACK_H/2 - THUMB_D/2).
+/// iter133: the centre clamp is back, on the CENTRE rather than the
+/// value: `thumb_cx()` spans [track.x + 14, track.x + w - 14], so at
+/// 0% the thumb spans [track.x, track.x + 28] = [14, 42] — inside the
+/// 14 px panel pad, never touching x = 0 — and at 100% [362, 390],
+/// clear of the end-button hit-rect (396..424) and its chevron ink
+/// (~405.1). The unclamped level * track.w mapping is unchanged.
 const THUMB_D: f32 = 28.0;
 const END_BTN: f32 = 28.0; // iter86: hit-rect width only — no pill is drawn anymore (bare chevron).
 const BELL_D: f32 = 34.0; // video-scaled (critic defect 10; QS used 44)
@@ -744,7 +749,7 @@ pub const TOGGLES: [ToggleDef; 4] = [
     ToggleDef { key: ToggleKey::Wifi, icon: "wifi", name: "Wi-Fi", glyph_px: 35.5 },
     ToggleDef { key: ToggleKey::Focus, icon: "center_focus", name: "Focus", glyph_px: 0.0 },
     ToggleDef { key: ToggleKey::Bluetooth, icon: "bluetooth", name: "Bluetooth", glyph_px: 32.0 },
-    ToggleDef { key: ToggleKey::NightLight, icon: "nightlight", name: "Night Light", glyph_px: 29.0 },
+    ToggleDef { key: ToggleKey::NightLight, icon: "nightlight", name: "Night light", glyph_px: 29.0 },
 ];
 
 /// One known Bluetooth device (paired/bonded or recently discovered).
@@ -3180,19 +3185,25 @@ pub fn draw_controlcenter_panel(
         }
         // Caps kicker (T_CAPS, INK3) over the state value (T_SUB, INK),
         // left-aligned at pill_x + 67 — same column as before, with the
-        // two-line block re-centred for the new sizes.
+        // two-line block centred on the pill's line-box extent (the old
+        // +14/+30 tops sat the block ~4.2 px below centre).
+        // iter133: sentence case, name over value — the tracked uppercase
+        // kicker over a bold value is the other half of the AI-dashboard
+        // signature. GNOME/KDE read "Wi-Fi" then "SNORKY2".
         let tx = pill.x + TEXT_DX;
-        let label = def.name.to_uppercase();
+        let name_st = design::Style::new(design::T_BODY * s, design::INK2);
+        let sub_st = design::Style::new(design::T_SUB * s, design::INK);
+        let name_h = design::line_h(ui_font, name_st);
+        let sub_h = design::line_h(ui_font, sub_st);
+        let block_top = pill.y * s + (pill.h * s - name_h - sub_h) * 0.5;
         design::text(
-            canvas, w, h, ui_font, &label,
-            tx * s, (pill.y + 13.0) * s,
-            design::caps(design::T_CAPS * s, design::INK3),
+            canvas, w, h, ui_font, def.name,
+            tx * s, block_top, name_st,
         );
         let sub = data.subtext(def);
         design::text(
             canvas, w, h, ui_font, &sub,
-            tx * s, (pill.y + 26.0) * s,
-            design::Style::new(design::T_SUB * s, design::INK),
+            tx * s, block_top + name_h, sub_st,
         );
     }
 
@@ -3299,27 +3310,43 @@ pub fn draw_controlcenter_panel(
     }
 }
 
-/// Thumb centre x for a slider level: the fill end, spanning the FULL
-/// track (iter107 — the rendered value IS the live value, at every
-/// level including the extremes).
-/// The old form clamped the centre to
-/// [track.x + THUMB_D/2, track.x + track.w - THUMB_D/2], so at 0% the
-/// centre read 4.0% of the track and at 100% 96.0% — the rendered
-/// value could never match the live wpctl value at the extremes, and
-/// the thumb sat visibly in from the track ends. The clamp is gone:
-/// centre = track.x + track.w * level, exactly the fill end, exactly
-/// where a press/drag at that x sets the level (main.rs maps press x
-/// with the same formula, so input and output are exact inverses).
-/// The thumb still never leaves the PANEL — THUMB_D is 28 (see its
-/// comment): [0, 28] at 0%, [376, 404] at 100%. Pure geometry,
-/// unit-tested below.
-fn thumb_cx(track: Rect, level: f32) -> f32 {
+/// Thumb centre x for a slider level: the fill end, clamped so the
+/// thumb stays inside the 14 px panel pad at 0% and clear of the
+/// end-button at 100%.
+/// The raw mapping is `track.x + track.w * level` (exact at every
+/// interior level). The centre is then clamped to
+/// [track.x + THUMB_D/2, track.x + track.w - THUMB_D/2]: with
+/// THUMB_D = 28 that is [28, 376], so at 0% the thumb spans [14, 42]
+/// (flush with the track start, inside the pad — never x = 0) and at
+/// 100% [362, 390] (clear of the 396..424 hit-rect).
+/// `thumb_level()` is the inverse used by press/drag in main.rs, so
+/// the outer 14 px are dead zones where the level cannot move while
+/// the thumb stands still. Pure geometry, unit-tested below.
+pub fn thumb_cx(track: Rect, level: f32) -> f32 {
     let level = level.clamp(0.0, 1.0);
-    track.x + track.w * level
+    let x = track.x + track.w * level;
+    x.clamp(track.x + THUMB_D / 2.0, track.x + track.w - THUMB_D / 2.0)
 }
 
-/// One slider row: T_CAPS ink3 kicker with a T_MICRO ink2 percentage
-/// on the right, a 36 px SURF2 groove with an accent fill, a WHITE Ø28
+/// Inverse of `thumb_cx` for pointer input: level from a panel-local
+/// x. Inside the thumb travel this is the exact `(px - track.x) /
+/// track.w` mapping; outside it saturates to 0 / 1, so a drag in the
+/// outer THUMB_D/2 px cannot move the level while the thumb stands
+/// still.
+pub fn thumb_level(track: Rect, px: f32) -> f32 {
+    let raw = ((px - track.x) / track.w).clamp(0.0, 1.0);
+    let edge = THUMB_D / 2.0 / track.w;
+    if raw <= edge {
+        0.0
+    } else if raw >= 1.0 - edge {
+        1.0
+    } else {
+        raw
+    }
+}
+
+/// One slider row: a sentence-case T_BODY ink2 label with a T_BODY
+/// ink2 percentage right-aligned at the track end, a 36 px SURF2 groove with an accent fill, a WHITE Ø28
 /// thumb with a thin dark ring and a 5 px accent core (iter85 — the old
 /// knob-less 20 px bar rendered 0% as a dead grey bar; a 0% slider now
 /// still shows its track and its thumb clearly), dark-navy glyph at
@@ -3344,17 +3371,17 @@ fn draw_slider(
 ) {
     let level = level.clamp(0.0, 1.0);
     let s = w as f32 / CC_W as f32;
-    // Caps kicker left, live percentage right — same label band.
-    let caps_label = label.to_uppercase();
+    // Sentence-case label left, live percentage right-aligned to the
+    // track end — same label band, same voice as the tile names.
     design::text(
-        canvas, w, h, ui_font, &caps_label,
+        canvas, w, h, ui_font, label,
         label_rect.x * s, label_rect.y * s,
-        design::caps(design::T_CAPS * s, design::INK3),
+        design::Style::new(design::T_BODY * s, design::INK2),
     );
     design::text_r(
         canvas, w, h, ui_font, &format!("{}%", (level * 100.0).round() as i32),
-        (CC_W as f32 - CC_PAD) * s, label_rect.y * s,
-        design::Style::new(design::T_MICRO * s, design::INK2),
+        (track.x + track.w) * s, label_rect.y * s,
+        design::Style::new(design::T_BODY * s, design::INK2),
     );
     // Recessed track: SURF2 groove with a 1 px dark inner lip along the
     // straight part of the top edge (clipped clear of both end caps).
@@ -3363,9 +3390,15 @@ fn draw_slider(
         track.x * s, track.y * s, track.w * s, track.h * s,
         TRACK_R * s, design::SURF2,
     );
-    let fill_w = track.w * level;
+    // iter133: the fill ends at the CLAMPED thumb centre, so fill and
+    // handle never disagree; 0% stays empty (no stub behind the thumb).
+    let fill_w = if level > 0.0 {
+        thumb_cx(track, level) - track.x
+    } else {
+        0.0
+    };
     if fill_w > 0.0 {
-        // iter107: the fill's leading edge IS the value edge, so it is
+        // iter107: the fill's leading edge is the thumb centre, so it is
         // SQUARE (rounded left end only). The old fully-rounded fill
         // hid its true end twice over: at the centre row the solid
         // thumb covers the fill's last THUMB_D/2 px, and at every
@@ -3421,10 +3454,11 @@ fn draw_slider(
         THUMB_D / 2.0,
         C_THUMB,
     );
-    stroke_circle(canvas, w, h, tcx, track.cy(), THUMB_D / 2.0 - 0.75, 1.5, C_THUMB_RING);
-    // 5 px accent core in the knob — the value colour, carried into the
-    // handle, without disturbing the white rim the pixel test measures.
-    design::disc(canvas, w, h, tcx * s, track.cy() * s, 5.0 * s, design::ACCENT);
+    // iter131: the knob is ONE white disc. The dark ring + 5 px accent
+    // core read as a donut with a hole at 1.5x — the single worst pixel
+    // cluster in the panel. A plain white handle with a soft edge is the
+    // conventional affordance and still passes the centre-row colour
+    // measurement (the middle pixel is C_THUMB).
     // Glyph: inside the fill (dark navy) when the fill is wide enough
     // to hold it clear of the thumb (fill_w >= 48: glyph ink ends
     // ~track.x+26, thumb starts at fill end - 14 >= track.x+34);
@@ -3896,22 +3930,29 @@ mod iter85_tests {
 
     #[test]
     fn thumb_spans_full_track_at_0_and_100_iter107() {
-        // iter107: the thumb centre spans the FULL track — the old
-        // clamp pinned it to [track.x + 15, track.x + track.w - 15],
-        // so the rendered centre read 4.0% at 0% and 96.0% at 100%
-        // against the live wpctl value. The thumb still never leaves
-        // the PANEL: THUMB_D is 28, so at 0% it spans [0, 28] (flush
-        // with the panel edge) and at 100% [376, 404] (clear of the
-        // end-button chevron, whose ink starts ~405.1).
+        // iter107: the raw centre mapping spans the FULL track
+        // (`track.x + track.w * level`), so fill end and handle centre
+        // agree at every interior level.
+        // iter133 (this test's contract): the centre is clamped to the
+        // thumb's half-width, so at 0% the thumb spans [track.x,
+        // track.x + 28] = [14, 42] — inside the 14 px panel pad, never
+        // x = 0 — and at 100% [362, 390], clear of the end-button hit
+        // rect (396..424). The name is kept from iter107.
         let l = cc_layout();
         for track in [l.display_track, l.sound_track] {
-            assert!((thumb_cx(track, 0.0) - track.x).abs() < 1e-6);
-            assert!((thumb_cx(track, 1.0) - (track.x + track.w)).abs() < 1e-6);
+            assert!((thumb_cx(track, 0.0) - (track.x + THUMB_D / 2.0)).abs() < 1e-6);
+            assert!((thumb_cx(track, 1.0) - (track.x + track.w - THUMB_D / 2.0)).abs() < 1e-6);
             assert!((thumb_cx(track, 0.5) - track.cx()).abs() < 1e-6);
-            // Panel containment at both extremes (thumb fully on-panel).
-            assert!((thumb_cx(track, 0.0) - THUMB_D / 2.0).abs() < 1e-6);
+            // The level -> x mapping itself is unchanged at interior
+            // levels; only the outer 14 px are clamped.
+            for level in [0.25f32, 0.5, 0.75] {
+                assert!((thumb_cx(track, level) - (track.x + track.w * level)).abs() < 1e-6);
+            }
+            // Pad containment at 0%: left edge == track.x == CC_PAD (14).
+            assert!((thumb_cx(track, 0.0) - THUMB_D / 2.0 - track.x).abs() < 1e-6);
+            assert!(thumb_cx(track, 0.0) - THUMB_D / 2.0 >= 0.0);
             assert!(thumb_cx(track, 1.0) + THUMB_D / 2.0 <= CC_W as f32);
-            // Chevron clearance at 100%: thumb right edge 404, the
+            // Chevron clearance at 100%: thumb right edge 390, the
             // chevron's left tip is at end_btn.cx() - 7*0.7 = 405.1.
             assert!(thumb_cx(track, 1.0) + THUMB_D / 2.0 < 405.1);
         }
@@ -3925,19 +3966,24 @@ mod iter85_tests {
         // [track.x, track.x + 2*TRACK_R] + sharp rect
         // [track.x + TRACK_R, track.x + fill_w]. This test pins the
         // geometry that makes the fill MEASURABLE: (a) the sharp rect
-        // ends exactly at track.x + fill_w for every checklist level;
+        // ends exactly at the drawn fill end for every checklist level;
         // (b) the thumb (Ø28) leaves 4-logical-px slivers top/bottom
         // of the 36-tall track where the fill is not occluded, so the
-        // square end is visible there; (c) the thumb centre equals the
-        // fill end (same expression), so handle-centre and fill-end
-        // readings agree by construction.
+        // square end is visible there.
+        // iter133: the fill now ends at the CLAMPED thumb centre
+        // (`thumb_cx`), so fill and handle never disagree; the fill is
+        // empty at 0% and spans the thumb travel otherwise.
         let l = cc_layout();
         for track in [l.display_track, l.sound_track] {
             for level in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-                let fill_w = track.w * level;
-                let fill_end = track.x + fill_w;
-                // (c) centre == fill end.
-                assert!((thumb_cx(track, level) - fill_end).abs() < 1e-6);
+                let fill_end = thumb_cx(track, level);
+                let fill_w = if level > 0.0 { fill_end - track.x } else { 0.0 };
+                // (c) fill end == thumb centre (draw_slider uses this
+                // exact expression for fill_w); 0% is empty and 100%
+                // stops THUMB_D/2 short of the track end.
+                assert!((fill_end - thumb_cx(track, level)).abs() < 1e-6);
+                assert!((thumb_cx(track, 0.0) - track.x - THUMB_D / 2.0).abs() < 1e-6);
+                assert!((track.x + track.w - thumb_cx(track, 1.0) - THUMB_D / 2.0).abs() < 1e-6);
                 // (a) sharp-rect end, for levels where it exists.
                 if fill_w > 2.0 * TRACK_R {
                     let rect_end = track.x + TRACK_R + (fill_w - TRACK_R);
@@ -4314,9 +4360,12 @@ mod iter85_tests {
     //       same fraction. The accent is read from slider_accent()
     //       (theme accent on the Surface, #74A3F6 fallback), matched
     //       within ±15 per channel.
-    // Both must read the level within 1% (centre ±1.0 logical px,
-    // fill end +0.5 px pixel-centre convention). Skips silently when
-    // the fonts are absent, like render_proof_iter91.
+    // Both must agree with thumb_cx(level) within 1% (centre ±1.0
+    // logical px, fill end +0.5 px pixel-centre convention). iter133:
+    // the rendered position is the CLAMPED centre (fill and handle end
+    // together); the raw level * track.w mapping is asserted exactly
+    // for interior levels, where the clamp does not bite. Skips
+    // silently when the fonts are absent, like render_proof_iter91.
     #[test]
     fn slider_rendered_value_matches_level_iter107() {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -4358,7 +4407,11 @@ mod iter85_tests {
                 &data,
                 (0.0, 0.0),
             );
-            let expect = track.x + track.w * level;
+            // iter133: the rendered position is the CLAMPED centre; the
+            // raw level * track.w mapping is unchanged (asserted for
+            // interior levels below).
+            let expect = thumb_cx(track, level);
+            let clamped_frac = (expect - track.x) / track.w;
             // (a) handle centre from the white bbox on the Sound row.
             let y0 = track.y as i32;
             let y1 = (track.y + track.h) as i32;
@@ -4382,7 +4435,12 @@ mod iter85_tests {
                 "handle centre {centre} != {expect} at level {level} (white x {wx0}..{wx1})"
             );
             let frac = (centre - track.x) / track.w;
-            assert!((frac - level).abs() <= 0.01, "handle fraction {frac} != {level}");
+            assert!((frac - clamped_frac).abs() <= 0.01, "handle fraction {frac} != {clamped_frac}");
+            // The level -> x mapping itself is still exact inside the
+            // thumb travel; the clamp only bites in the outer 14 px.
+            if level > 0.04 && level < 0.96 {
+                assert!((expect - (track.x + track.w * level)).abs() < 1e-6);
+            }
             // (b) fill end from the top sliver rows (above the thumb).
             let mut bx1 = i32::MIN;
             for y in (track.y as i32 + 1)..=(track.y as i32 + 3) {
@@ -4402,7 +4460,7 @@ mod iter85_tests {
                     "fill end {fill_end} != {expect} at level {level} (rightmost accent x {bx1})"
                 );
                 let ffrac = (fill_end - track.x) / track.w;
-                assert!((ffrac - level).abs() <= 0.01, "fill fraction {ffrac} != {level}");
+                assert!((ffrac - clamped_frac).abs() <= 0.01, "fill fraction {ffrac} != {clamped_frac}");
             }
         }
     }
@@ -4589,8 +4647,8 @@ mod iter98_tests {
         let wifi = TOGGLES.iter().find(|d| d.name == "Wi-Fi").expect("Wi-Fi toggle");
         let nl = TOGGLES
             .iter()
-            .find(|d| d.name == "Night Light")
-            .expect("Night Light toggle");
+            .find(|d| d.name == "Night light")
+            .expect("Night light toggle");
         assert_eq!(wifi.glyph_px, 35.5, "Wi-Fi glyph_px (iter95/iter98)");
         assert_eq!(nl.glyph_px, 29.0, "Night Light glyph_px (iter95/iter98)");
         let bt = TOGGLES

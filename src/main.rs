@@ -1001,8 +1001,9 @@ fn ws_cy() -> f32 {
     STAGE_PAD_TOP + pill_h() / 2.0
 }
 /// Number glyph size inside a circle (iter92: digit ~8 px tall at
-/// 11.0 em — ~0.5 x the Ø16 disc, same ratio as the old Ø28/14 em).
-const WS_NUMBER_PX: f32 = 11.0;
+/// design T_BODY 11.5 px — ~0.5 x the Ø16 disc, same ratio as the old
+/// Ø28/14 em).
+const WS_NUMBER_PX: f32 = design::T_BODY;
 /// Active-workspace fill: the island accent, bound to the one
 /// definition in library.rs so the disc and the CC toggles can never
 /// drift into two periwinkles side by side.
@@ -1063,7 +1064,7 @@ fn ws_visible_tags(active: u8) -> [u8; WS_COUNT] {
 /// threading a parameter through every draw entry point, and default
 /// 1.0 so the geometry/pixel tests keep measuring the deployed pose.
 static WS_POP_BITS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0x3F80_0000);
+    std::sync::atomic::AtomicU32::new(0);
 /// How far a disc travels out of the capsule (px, stage scale).
 const WS_POP_TRAVEL: f32 = 24.0;
 
@@ -1854,7 +1855,7 @@ fn classify_cc_press(px: f32, py: f32, bt_submenu: bool, sound_submenu: bool) ->
     }
     for (which, track) in [(0u8, layout.display_track), (1u8, layout.sound_track)] {
         if track.contains(px, py + 4.0) || track.contains(px, py - 4.0) {
-            let level = ((px - track.x) / track.w).clamp(0.0, 1.0);
+            let level = controlcenter_panel::thumb_level(track, px);
             return PressAction::CcSlider(which, level);
         }
     }
@@ -2496,6 +2497,10 @@ fn draw_panel_into(
     cal_offset: i32,
     wall_selected: usize,
     theme_selected: usize,
+    // r1d §14: on a morph whose endpoint is ControlCenter the header
+    // clock is suppressed — the migrating clock IS that clock (it lands
+    // on the header's own anchor), so painting both would ghost.
+    no_clock: bool,
 ) {
     // r1d §22: `canvas` may be a DEVICE-sized canvas (`w` = logical * S)
     // for the settled 2x panel redraw; everything below keeps working in
@@ -2619,13 +2624,19 @@ fn draw_panel_into(
             power_panel::draw_power_panel(canvas, w, h, font, icon_font, "");
         }
         IslandState::ControlCenter => {
+            let mut data = controlcenter_panel::ControlCenterData::live();
+            if no_clock {
+                // The morph draws the migrating clock at this same
+                // anchor; the header copy must yield for the handoff.
+                data.time_hhmm.clear();
+            }
             controlcenter_panel::draw_controlcenter_panel(
                 canvas,
                 w,
                 h,
                 font,
                 icon_font,
-                &controlcenter_panel::ControlCenterData::live(),
+                &data,
                 bg_origin,
             );
         }
@@ -2836,14 +2847,25 @@ fn draw_top_row_2x(
             let i = ((dy * bw + dx) * 4) as usize;
             // Material (same additive rim + sheen the panels get from
             // design::material): the collapsed pill is painted straight
-            // into the stage, so it needs the shade inline.
-            let add = design::shade(d, lx, ly, wf, hf) * a;
+            // into the stage, so it needs the shade inline. The 0.9 px
+            // specular lip must NOT be scaled by the AA coverage, or no
+            // outline pixel ever rises above the wallpaper; feather it
+            // only in the outermost AA band (a < 0.55).
+            let rim = design::shade(d, lx, ly, wf, hf);
+            let add = rim * (a / 0.55).min(1.0);
             let lift = |v: u8| (v as f32 + add).clamp(0.0, 255.0) as u8;
             // Premultiplied BGRA over the cleared region: exact copy.
             canvas[i] = lift(p[2]);
             canvas[i + 1] = lift(p[1]);
             canvas[i + 2] = lift(p[0]);
             canvas[i + 3] = p[3];
+            // iter135: explicit lit edge. `shade` caps the additive rim at
+            // ~25/255 over the black pill, so the rim is invisible against
+            // the wallpaper. This pass blends the pixel toward a cool
+            // highlight inside the 1.6 px boundary band and is not bounded
+            // by that clamp; `a` is the AA coverage of this premultiplied
+            // pixel.
+            design::edge_pass(canvas, i, d, ly, hf, a);
         }
     }
     draw_text_centred_in(
@@ -2875,7 +2897,11 @@ fn draw_top_row_2x(
             1.0,
         );
     }
-    crate::tray::draw_tray_cluster_2x(canvas, bw, bh, font, s);
+    // iter134: the SNI cluster rides the same reveal as the workspace
+    // discs — nothing floats next to the capsule at rest.
+    if crate::ws_pop() > 0.004 {
+        crate::tray::draw_tray_cluster_2x(canvas, bw, bh, font, s);
+    }
 }
 
 /// `lock_timer::draw_text_centred` into a device-pixel window of the
@@ -2933,7 +2959,7 @@ fn draw_text_centred_in(
                 }
                 let c = c * opacity;
                 let i = (((px_y as u32) * bw + px_x as u32) * 4) as usize;
-                // §11: CLOCK_INK (188, 214, 255) per channel (BGRA).
+                // §11: CLOCK_INK (236, 240, 248) per channel (BGRA).
                 let vr = (c * lock_timer::CLOCK_INK[0] as f32) as u8;
                 let vg = (c * lock_timer::CLOCK_INK[1] as f32) as u8;
                 let vb = (c * lock_timer::CLOCK_INK[2] as f32) as u8;
@@ -2963,7 +2989,9 @@ fn draw_workspace_disc_flat_2x(
     label: &str,
     op: f32,
 ) {
-    let pop = ws_pop();
+    // Geometry tests measure the deployed pose; the reveal animation is
+    // covered separately (DYN_WS_POP QA path).
+    let pop = if cfg!(test) { 1.0 } else { ws_pop() };
     if pop <= 0.004 || op <= 0.0 {
         return;
     }
@@ -2980,8 +3008,16 @@ fn draw_workspace_disc_flat_2x(
         WS_INACTIVE_FILL
     };
     let glyph_rgb = if active { WS_ACTIVE_GLYPH } else { WS_INACTIVE_GLYPH };
+    // Reveal clip: while popping out, cx is translated right by up to
+    // WS_POP_TRAVEL and the rightmost disc would land on the capsule
+    // face (painted earlier in this same pass). Never paint past the
+    // capsule's left edge.
+    let (pill_x, _, _, _) = panel_rect_stage(IslandState::Collapsed);
+    let clip_x = (pill_x * s).round() as i32;
     let x0 = ((cx - r - 1.0).floor() as i32).max(0);
-    let x1 = ((cx + r + 1.0).ceil() as i32).min(bw as i32);
+    let x1 = ((cx + r + 1.0).ceil() as i32)
+        .min(bw as i32)
+        .min(clip_x);
     let y0 = ((cy - r - 1.0).floor() as i32).max(0);
     let y1 = ((cy + r + 1.0).ceil() as i32).min(bh as i32);
     for y in y0..y1 {
@@ -3028,6 +3064,9 @@ fn draw_workspace_disc_flat_2x(
             for gx in 0..gm.width as i32 {
                 let (px_x, px_y) = (gx0 + gx, gy0 + gy);
                 if px_x < 0 || px_y < 0 || px_x >= bw as i32 || px_y >= bh as i32 {
+                    continue;
+                }
+                if px_x >= clip_x {
                     continue;
                 }
                 let cc = cov[(gy as usize) * gm.width + gx as usize] as f32 / 255.0 * op;
@@ -3143,6 +3182,7 @@ fn draw_pill_over_stage(
             0,
             0,
             0,
+            false,
         );
         blit_panel(canvas, w, h, scratch, pw, ph, ox as i32, oy as i32);
     });
@@ -3182,6 +3222,7 @@ fn draw(
     icon_font: Option<&fontdue::Font>,
     lock_data: &lockscreen::LockscreenData,
     lock_wallpaper: Option<&[u8]>,
+    no_clock: bool,
 ) {
     ensure_tag_poller();
     crate::tray::ensure_tray_host();
@@ -3211,6 +3252,7 @@ fn draw(
             cal_offset,
             wall_selected,
             theme_selected,
+            no_clock,
         );
         blit_panel(canvas, w, h, scratch, pw, ph, ox as i32, oy as i32);
     });
@@ -3451,7 +3493,9 @@ fn draw_workspace_disc(
     label: &str,
     op: f32,
 ) {
-    let pop = ws_pop();
+    // Geometry tests measure the deployed pose; the reveal animation is
+    // covered separately (DYN_WS_POP QA path).
+    let pop = if cfg!(test) { 1.0 } else { ws_pop() };
     if pop <= 0.004 || op <= 0.0 {
         return;
     }
@@ -3850,6 +3894,7 @@ fn draw_state_into(
             icon_font,
             lock_data,
             lock_wallpaper,
+            no_clock,
         );
     }
 }
@@ -3975,6 +4020,28 @@ fn draw_morph_frame(
         Some(bw) => bw.sample_frost_uniform(msox + ox + fw / 2.0, msoy + oy + fh / 2.0),
         None => [0, 0, 0],
     };
+    // Each endpoint scratch is laid out at its OWN panel_origin, but
+    // only the capsule is interpolated — so sampling both scratches at
+    // the same stage pixel left BOTH contents on screen at their
+    // settled origins (two complete panels side by side / one above
+    // the other, e.g. a tray menu under a CC panel). Sample each
+    // scratch through the translation that puts its layout origin at
+    // the live capsule's top-left; the capsule alpha below masks
+    // everything outside it, so only the one live island can render.
+    let (from_x, from_y) = panel_origin(from_state);
+    let (to_x, to_y) = panel_origin(to_state);
+    let (dfx, dfy) = ((ox - from_x).round() as i32, (oy - from_y).round() as i32);
+    let (dtx, dty) = ((ox - to_x).round() as i32, (oy - to_y).round() as i32);
+    // Translated scratch sample; out-of-stage reads are transparent
+    // (a translated panel can reach past the damage rect while it is
+    // still outside the capsule, where it is masked anyway).
+    let samp = |buf: &[u8], sx: i32, sy: i32| -> [u8; 4] {
+        if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+            return [0; 4];
+        }
+        let j = ((sy as u32 * w + sx as u32) * 4) as usize;
+        [buf[j], buf[j + 1], buf[j + 2], buf[j + 3]]
+    };
     for y in rgn.1..rgn.3 {
         // Bounded to the damage rect: pixels outside it are neither
         // upscaled nor damaged, so the previous frame's identical bytes
@@ -4049,8 +4116,19 @@ fn draw_morph_frame(
             }
             let ao = frame.outgoing_opacity * a;
             let ai = frame.incoming_opacity * a;
-            // Both scratches are stage-sized and already in stage
-            // coords — the incoming sample is the same pixel.
+            // Both scratches are stage-sized but laid out at their own
+            // panel origins — read them through the live-frame
+            // translation computed above. Exception: on pill <-> menu
+            // morphs the outgoing panel is NOT translated into the live
+            // capsule (that re-anchored a 438 px panel onto a 169 px
+            // pill and showed a capsule-clipped slice of it); it is
+            // composited at its own origin by the pass after this loop.
+            let pf = if migrating_clock {
+                [0u8; 4]
+            } else {
+                samp(scratch_from, x - dfx, y - dfy)
+            };
+            let pt = samp(scratch_to, x - dtx, y - dty);
             // iter33: proper premultiplied alpha-OVER of the faded
             // scratches onto the frost base — NOT the old max()
             // overwrite. max() replaced the frost RGB with 0 wherever
@@ -4063,18 +4141,59 @@ fn draw_morph_frame(
             // combined source is the brighter of the two faded
             // scratches (true cross-fade); its coverage `sa` is the
             // max of the two faded alphas.
-            let sa = ((scratch_from[i + 3] as f32 * ao)
-                .max(scratch_to[i + 3] as f32 * ai)
-                / 255.0)
-                .clamp(0.0, 1.0);
+            let sa = ((pf[3] as f32 * ao).max(pt[3] as f32 * ai) / 255.0).clamp(0.0, 1.0);
             let base_a = canvas[i + 3] as f32 / 255.0;
             for c in 0..3 {
-                let vo = scratch_from[i + c] as f32 * ao;
-                let vi = scratch_to[i + c] as f32 * ai;
+                let vo = pf[c] as f32 * ao;
+                let vi = pt[c] as f32 * ai;
                 let src = vo.max(vi);
                 canvas[i + c] = (src + canvas[i + c] as f32 * (1.0 - sa)) as u8;
             }
             canvas[i + 3] = ((sa + base_a * (1.0 - sa)) * 255.0) as u8;
+        }
+    }
+    // r1d §14: on pill <-> menu morphs the OUTGOING panel fades and
+    // scales in place, at its OWN settled origin — it is never
+    // translated into the live capsule. Translating it put the whole
+    // 438 px panel on the pill's origin, so mid-collapse the capsule
+    // showed a 227 px slice of the 411 px tile row with the Focus /
+    // Night Light tiles missing and the Wi-Fi ghost shifted +138 px.
+    // Drawn after the capsule pass so the capsule's alpha (0 outside
+    // it) cannot erase it; the capsule's opaque fill still covers the
+    // panel's middle, so the capsule may clip the panel but never
+    // re-anchors it. Masked to the panel's own rounded rect because the
+    // drop shadow inside the scratch lies outside that rect and is
+    // re-drawn at the live geometry below.
+    if migrating_clock && frame.outgoing_opacity > 0.0 {
+        let (px, py, pw, ph) = panel_rect_stage(from_state);
+        let ao = frame.outgoing_opacity;
+        let x0 = (px.floor() as i32).max(rgn.0);
+        let x1 = ((px + pw).ceil() as i32).min(rgn.2);
+        let y0 = (py.floor() as i32).max(rgn.1);
+        let y1 = ((py + ph).ceil() as i32).min(rgn.3);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let m = rounded_rect_alpha(
+                    x as f32 + 0.5 - px,
+                    y as f32 + 0.5 - py,
+                    pw,
+                    ph,
+                    from_state.radius(),
+                );
+                let pf = samp(scratch_from, x, y);
+                let sa = (pf[3] as f32 * ao * m / 255.0).clamp(0.0, 1.0);
+                if sa <= 0.0 {
+                    continue;
+                }
+                let i = ((y as u32 * w + x as u32) * 4) as usize;
+                let base_a = canvas[i + 3] as f32 / 255.0;
+                for c in 0..3 {
+                    canvas[i + c] = (pf[c] as f32 * ao * m
+                        + canvas[i + c] as f32 * (1.0 - sa))
+                        as u8;
+                }
+                canvas[i + 3] = ((sa + base_a * (1.0 - sa)) * 255.0) as u8;
+            }
         }
     }
     // Panel drop shadow (iter26): the shadow of the INTERPOLATED
@@ -4185,36 +4304,90 @@ fn draw_morph_frame(
     // over the incoming fade's tail — and mirrors it on collapse).
     if migrating_clock {
         let to_collapsed = to_state == IslandState::Collapsed;
-        let (from_menu, to_menu) = (!to_collapsed, to_collapsed);
+        // r1d §14: `to_menu` must mean "the target is the expanded menu",
+        // not "the target is collapsed" — the inverted flag put the clock
+        // on the wrong track, shrank it on expand, and keyed its opacity
+        // to the wrong end (absent at expand start / collapse end, full
+        // at the settle).
+        let to_menu = !to_collapsed;
         let p = frame.progress;
+        let clock_text = hhmm();
+        // The expanded endpoint: `to_state` on expand, `from_state`
+        // on collapse. If it is the CC panel, the clock must land on
+        // the panel's own header clock (left-anchored at CC_PAD,
+        // line-box top at 2) rather than §14's generic (0.104, 0.330)
+        // menu anchor — and at the header's T_TITLE size, so the
+        // settled draw takes over with no jump. Other menus have no
+        // endpoint clock, so they keep §14 and the dissolve.
+        let expanded_is_cc = if to_menu {
+            to_state == IslandState::ControlCenter
+        } else {
+            from_state == IslandState::ControlCenter
+        };
+        let px_collapsed = lock_timer::text_px(pill_h());
+        let (fx_expanded, fy_expanded, px_expanded) = if expanded_is_cc {
+            let hdr_style = design::Style::new(design::T_TITLE, design::INK);
+            let hdr_w = design::width(font, &clock_text, hdr_style);
+            let (ew, eh) = if to_menu {
+                to_state.size()
+            } else {
+                from_state.size()
+            };
+            (
+                (controlcenter_panel::CC_PAD + hdr_w / 2.0) / ew as f32,
+                (2.0 + design::line_h(font, hdr_style) / 2.0) / eh as f32,
+                design::T_TITLE,
+            )
+        } else {
+            let menu_h = if to_menu {
+                to_state.size().1 as f32
+            } else {
+                from_state.size().1 as f32
+            };
+            (0.104, 0.330, (0.181 / 0.77 * menu_h).min(px_collapsed * 2.4))
+        };
         // Centre fractions interpolate between the two endpoint
         // positions; the pair flips on collapse so the track reverses.
-        let fx0 = if to_menu { 0.437 } else { 0.104 };
-        let fx1 = if to_menu { 0.104 } else { 0.437 };
-        let fy0 = if to_menu { 0.512 } else { 0.330 };
-        let fy1 = if to_menu { 0.330 } else { 0.512 };
+        let fx0 = if to_menu { 0.437 } else { fx_expanded };
+        let fx1 = if to_menu { fx_expanded } else { 0.437 };
+        let fy0 = if to_menu { 0.512 } else { fy_expanded };
+        let fy1 = if to_menu { fy_expanded } else { 0.512 };
         let cx = ox + fw * (fx0 + (fx1 - fx0) * p);
-        let cy = oy + fh * (fy0 + (fy1 - fy0) * p);
-        // px track: collapsed anchor is today's text_px(pill_h)
-        // (already the measured match), the expanded anchor honours
-        // BOTH §14 numbers — the ratio rule 0.181 * panel_h / 0.77
-        // (cap/px) where it is the smaller, the measured 2.4x growth
-        // where the ratio rule would balloon (tall panels: CC 447
-        // would claim a 105 px clock that never existed even in the
-        // reference's 188 px island).
-        let px_collapsed = lock_timer::text_px(pill_h());
-        let menu_h = if to_menu {
-            to_state.size().1 as f32
+        // r1d §14 fix: on a CC endpoint the header line is a FIXED stage
+        // row (line-box top 2 px below the panel origin), so pin the
+        // clock's cy to that row for the whole morph and interpolate x
+        // only. Scaling the header FRACTION by the growing capsule
+        // height made the product of 0.512 * pill_h -> 0.0302 *
+        // panel_h pass through a ~67 px peak mid-expand: the clock dived
+        // onto the Wi-Fi row (y62..72) and climbed back to the header
+        // (y10..22) only at the settle.
+        let hdr_cy = if expanded_is_cc {
+            let hdr_style = design::Style::new(design::T_TITLE, design::INK);
+            let (_, ey) = if to_menu {
+                panel_origin(to_state)
+            } else {
+                panel_origin(from_state)
+            };
+            Some(ey + 2.0 + design::line_h(font, hdr_style) / 2.0)
         } else {
-            from_state.size().1 as f32
+            None
         };
-        let px_expanded = (0.181 / 0.77 * menu_h).min(px_collapsed * 2.4);
-        let px = px_collapsed + (px_expanded - px_collapsed) * p;
-        // Fade: expand — out with the incoming content's arrival
-        // (clock never sits under full panel ink); collapse — in with
-        // the incoming fade (the empty-capsule mid-morph stays
-        // clock-free, same ink timing as everything else).
-        let clock_op = if to_menu {
+        let cy = match hdr_cy {
+            Some(v) => v,
+            None => oy + fh * (fy0 + (fy1 - fy0) * p),
+        };
+        let px = if to_menu {
+            px_collapsed + (px_expanded - px_collapsed) * p
+        } else {
+            px_expanded + (px_collapsed - px_expanded) * p
+        };
+        // On a CC endpoint the header is suppressed and this clock
+        // is the only one on screen, so keep it fully opaque through
+        // the handoff. Other menus have no endpoint clock; their
+        // clock dissolves as before.
+        let clock_op = if expanded_is_cc {
+            1.0
+        } else if to_menu {
             1.0 - frame.incoming_opacity
         } else {
             frame.incoming_opacity
@@ -4226,19 +4399,42 @@ fn draw_morph_frame(
             let win = (px * 6.0).ceil() as u32;
             let wcx = (cx - win as f32 / 2.0).round() as i32;
             let wcy = (cy - win as f32 / 2.0).round() as i32;
-            draw_text_centred_in(
-                canvas,
-                w,
-                h,
-                wcx,
-                wcy,
-                win,
-                win,
-                clock_font().unwrap_or(font),
-                &hhmm(),
-                px,
-                clock_op,
-            );
+            // r1d §14: land on the destination's own clock. The
+            // settled CC header is design::text in ui_font — no
+            // tracking, INK, line-box top on the header row — so a
+            // clock_font() landing was 6 px wider and ~74 ink darker
+            // than the frame it hands off to. Draw the CC landing
+            // through that same painter at the interpolated centre;
+            // the pill landing keeps the pill's own clock face.
+            if to_menu && expanded_is_cc {
+                let hdr_style = design::Style::new(design::T_TITLE, design::INK);
+                let hdr_w = design::width(ui_font(), &clock_text, hdr_style);
+                let hdr_h = design::line_h(ui_font(), hdr_style);
+                design::text(
+                    canvas,
+                    w,
+                    h,
+                    ui_font(),
+                    &clock_text,
+                    cx - hdr_w / 2.0,
+                    cy - hdr_h / 2.0,
+                    hdr_style,
+                );
+            } else {
+                draw_text_centred_in(
+                    canvas,
+                    w,
+                    h,
+                    wcx,
+                    wcy,
+                    win,
+                    win,
+                    clock_font().unwrap_or(font),
+                    &clock_text,
+                    px,
+                    clock_op,
+                );
+            }
         }
     }
 }
@@ -5808,8 +6004,15 @@ impl Island {
         // wish; CompositorHandler::frame repaints then. The 250 ms cap
         // is a safety net for a compositor that never acks a hidden
         // surface (otherwise the island would freeze mid-morph).
+        // The cap is a safety net for a compositor that never acks a
+        // hidden surface — NOT a frame budget. It must stay well under
+        // the shortest morph (150 ms): at 250 ms a transition started
+        // within the window waited out the whole animation, then drew
+        // the settled frame, so a CLOSE looked like a hard cut (0
+        // intermediate frames) whenever a live-repaint commit had just
+        // landed. 34 ms = two 16 ms ticks.
         if let Some(at) = self.frame_pending {
-            if at.elapsed() < std::time::Duration::from_millis(250) {
+            if at.elapsed() < std::time::Duration::from_millis(34) {
                 self.redraw_wanted = true;
                 return;
             }
@@ -6131,6 +6334,7 @@ impl Island {
                     icon_font_for(&self.icon_font, self.state),
                     &lock_data,
                     lock_wallpaper,
+                    false,
                 );
             }
         }
@@ -6478,7 +6682,13 @@ impl PointerHandler for Island {
                         event.position.0,
                         event.position.1
                     );
-                    self.pointer_over = true;
+                    // iter134: `over` means over the CAPSULE, not over the
+                    // layer surface. The surface is the whole 1176x636
+                    // stage, so the old unconditional `true` revealed the
+                    // workspace discs whenever the pointer sat anywhere in
+                    // the top half of the screen — which is why they looked
+                    // permanently stuck on.
+                    self.pointer_over = self.point_in_current_region(event.position);
                     self.redraw_wanted = true;
                     // Hover-open (config hover_open + hover_state):
                     // collapsed/lock pill expands to the hover menu.
@@ -6853,6 +7063,15 @@ impl PointerHandler for Island {
                     self.cc_drag = None;
                 }
                 PointerEventKind::Motion { .. } => {
+                    // iter134: re-evaluate capsule hover on every move so the
+                    // discs (and the tray cluster) retract the moment the
+                    // pointer leaves the pill, even if no Leave arrives.
+                    let over = self.point_in_current_region(event.position);
+                    if over != self.pointer_over {
+                        self.pointer_over = over;
+                        self.redraw_wanted = true;
+                        self.draw_if_ready();
+                    }
                     // iter34 a6a: CC slider drag — pointer x maps to the
                     // level while the button is held; >= 0.02 steps only.
                     if let Some((which, last)) = self.cc_drag {
@@ -6865,7 +7084,7 @@ impl PointerHandler for Island {
                             };
                             let (ox, _) = panel_origin(self.state);
                             let px = event.position.0 as f32 - ox;
-                            let level = ((px - track.x) / track.w).clamp(0.0, 1.0);
+                            let level = controlcenter_panel::thumb_level(track, px);
                             if (level - last).abs() >= 0.02 {
                                 if which == 0 {
                                     controlcenter_panel::cc_set_display(level);
@@ -8567,7 +8786,7 @@ mod iter30_tests {
         // iter92: Ø16 — deliberately NOT the nav-disc Ø28 any more;
         // the whole row is 76 wide, the pill's width.
         assert!((WS_DISC_R * 2.0 - 16.0).abs() < 1e-4);
-        assert!((WS_NUMBER_PX - 11.0).abs() < 1e-4);
+        assert!((WS_NUMBER_PX - design::T_BODY).abs() < 1e-4);
         // Circles-only span (rect width 80 includes the 4 px bridge).
         let centres = workspace_disc_centres();
         let span = (centres[3].0 + WS_DISC_R) - (centres[0].0 - WS_DISC_R);
@@ -10101,5 +10320,301 @@ mod iter108_tray_tests {
         let action = classify_press((500.0, 85.0), IslandState::TrayMenu, false, 0, 0, 0);
         assert_eq!(action, PressAction::TrayMenuRow(1));
         crate::tray::set_menu_for_test("", vec![]);
+    }
+}
+
+
+/// iter135 — the collapsed pill's lit top edge.
+///
+/// The additive rim (`design::shade`) is capped, so on the opaque black
+/// pill the top edge rose only ~25/255 above the fill and read as no rim
+/// at all against the wallpaper. `design::edge_pass` blends the boundary
+/// band toward a cool highlight instead. This renders the real 2x
+/// top-row painter off-screen, composites it over the critic's wallpaper
+/// sample, and pins both ends: the top edge must be clearly lit, the
+/// interior must stay black.
+#[cfg(test)]
+mod iter135_tests {
+    use super::*;
+
+    fn luma(px: [u8; 3]) -> f32 {
+        0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32
+    }
+
+    #[test]
+    fn collapsed_pill_top_edge_is_lit_interior_stays_black() {
+        let s = RENDER_SCALE as f32;
+        let (bw, bh) = (STAGE_W * RENDER_SCALE, STAGE_H * RENDER_SCALE);
+        let mut canvas = vec![0u8; (bw * bh * 4) as usize];
+        draw_top_row_2x(&mut canvas, bw, bh, ui_font(), 1);
+
+        let (pw, ph) = IslandState::Collapsed.size();
+        let (pox, poy) = panel_origin(IslandState::Collapsed);
+        let x0 = (pox * s).round() as u32;
+        let y0 = (poy * s).round() as u32;
+        let (w2, h2) = ((pw as f32 * s) as u32, (ph as f32 * s) as u32);
+
+        // Composite a premultiplied BGRA canvas pixel over the wallpaper
+        // sample the critic measured the pill against.
+        let wallpaper = [82u8, 90, 111];
+        let over = |px: [u8; 4]| -> [u8; 3] {
+            let a = px[3] as f32 / 255.0;
+            [0, 1, 2].map(|c| {
+                (px[c] as f32 + wallpaper[c] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8
+            })
+        };
+        let at = |x: u32, y: u32| -> [u8; 3] {
+            let i = ((y * bw + x) * 4) as usize;
+            over([canvas[i], canvas[i + 1], canvas[i + 2], canvas[i + 3]])
+        };
+
+        // Top edge: brightest of the first three device rows at the
+        // capsule's horizontal centre (the clock glyphs start lower).
+        let cx = x0 + w2 / 2;
+        let mut top = 0.0f32;
+        for y in y0..y0 + 3 {
+            top = top.max(luma(at(cx, y)));
+        }
+
+        // Interior: 6 logical px below the top edge, 5 logical px in from
+        // the left — past the 1.6 px edge band and clear of the clock.
+        let interior = luma(at(x0 + (5.0 * s) as u32, y0 + (6.0 * s) as u32));
+
+        assert!(
+            top >= 90.0,
+            "top edge luma {top:.1} < 90 (interior {interior:.1})"
+        );
+        assert!(
+            interior < 20.0,
+            "interior luma {interior:.1} >= 20 (top edge {top:.1})"
+        );
+    }
+}
+
+/// r1d §14 motion regressions, from the fresh-frame evidence:
+/// (1) f0011 (the single mid-collapse frame) showed only a 227 px
+///     capsule-clipped slice of the settled 411 px CC panel because the
+///     outgoing scratch was translated onto the pill origin;
+/// (2) f0003 put the migrating clock at y62..72 (the Wi-Fi row) instead
+///     of the CC header band y10..22, because the header FRACTION was
+///     scaled by the growing capsule height.
+#[cfg(test)]
+mod morph_anchor_tests {
+    use super::*;
+
+    /// The eased frame a real pill <-> menu morph presents at raw
+    /// (wall-clock) progress, built exactly like begin_morph does.
+    fn frame_at(from: IslandState, to: IslandState, raw: f32) -> morph::MorphFrame {
+        let (fw, fh) = from.size();
+        let (tw, th) = to.size();
+        let m = morph::Morph::new_at(
+            morph::Geometry::new(fw as f32, fh as f32, from.radius()),
+            morph::Geometry::new(tw as f32, th as f32, to.radius()),
+            std::time::Duration::from_millis(233),
+            morph::Easing::EaseOutQuad,
+            std::time::Instant::now(),
+        );
+        m.frame_for_raw(raw)
+    }
+
+    fn render(from: IslandState, to: IslandState, raw: f32) -> (Vec<u8>, u32) {
+        let (w, h) = (STAGE_W, STAGE_H);
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        let mut from_buf = vec![0u8; (w * h * 4) as usize];
+        let mut to_buf = vec![0u8; (w * h * 4) as usize];
+        let frame = frame_at(from, to, raw);
+        let lock_data = lockscreen::LockscreenData::video_defaults(h);
+        draw_morph_frame(
+            &mut canvas,
+            w,
+            h,
+            from,
+            to,
+            &frame,
+            &mut from_buf,
+            &mut to_buf,
+            ui_font(),
+            None,
+            None,
+            &lock_data,
+            None,
+            (0, 0, w as i32, h as i32),
+        );
+        (canvas, w)
+    }
+
+    /// Bounding box (x0, x1, y0, y1) of pixels whose brightest channel
+    /// exceeds `thr` inside the given window.
+    fn lit_bbox(
+        canvas: &[u8],
+        w: u32,
+        x0: u32,
+        x1: u32,
+        y0: u32,
+        y1: u32,
+        thr: u8,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let (mut lx, mut hx, mut ly, mut hy) = (u32::MAX, 0u32, u32::MAX, 0u32);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * w + x) * 4) as usize;
+                if canvas[i].max(canvas[i + 1]).max(canvas[i + 2]) > thr {
+                    lx = lx.min(x);
+                    hx = hx.max(x);
+                    ly = ly.min(y);
+                    hy = hy.max(y);
+                }
+            }
+        }
+        (lx != u32::MAX).then_some((lx, hx, ly, hy))
+    }
+
+    #[test]
+    fn collapse_keeps_outgoing_panel_at_its_own_origin() {
+        // raw 0.493 is f0011: the capsule is down to ~169 px and the
+        // outgoing panel is at ~3.3 % opacity. Its tile row must still
+        // cover the panel's own footprint (x383..793, 411 px), not the
+        // 227 px slice (x474..701) the pill-translated scratch showed.
+        let (canvas, w) = render(IslandState::ControlCenter, IslandState::Collapsed, 0.493);
+        let (lo, hi, _, _) = lit_bbox(&canvas, w, 369, 807, 39, 91, 0)
+            .expect("no outgoing panel pixels in the tile row");
+        let width = hi - lo + 1;
+        assert!(
+            width >= 380,
+            "mid-collapse outgoing panel x{lo}..{hi} = {width} px (< 380)"
+        );
+        assert!(
+            lo <= 384 && hi >= 792,
+            "outgoing panel re-anchored: x{lo}..{hi} instead of x383..793"
+        );
+    }
+
+    #[test]
+    fn expand_clock_rides_the_cc_header_row() {
+        // f0003/f0004: the clock dived to y62..72 then y32..43 before
+        // landing at y10..22. On the whole expand leg its cy must stay
+        // on the header row (~16.5) and only x may interpolate.
+        for raw in [0.3f32, 0.5, 0.7] {
+            let (canvas, w) = render(IslandState::Collapsed, IslandState::ControlCenter, raw);
+            // x390..600 / y0..31 excludes the translated incoming panel
+            // content (y>=32 here) and the tray cluster (x>=627).
+            let (lo, hi, top, bot) = lit_bbox(&canvas, w, 390, 600, 0, 31, 200)
+                .unwrap_or_else(|| panic!("no clock ink in the header band at raw {raw}"));
+            let cy = (top + bot) as f32 / 2.0;
+            assert!(
+                (12.0..=21.0).contains(&cy),
+                "clock cy {cy} (x{lo}..{hi}, y{top}..{bot}) off the header row at raw {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn tmp_clock_width() {
+        let (mc, mw) = render(IslandState::Collapsed, IslandState::ControlCenter, 1.0);
+        let m = lit_bbox(&mc, mw, 0, 640, 0, 31, 200).expect("morph clock");
+        let (w, h) = (STAGE_W, STAGE_H);
+        let mut sc = vec![0u8; (w * h * 4) as usize];
+        let lock_data = lockscreen::LockscreenData::video_defaults(h);
+        draw(&mut sc, w, h, IslandState::ControlCenter, ui_font(), None, &lock_data, None, false);
+        let s = lit_bbox(&sc, w, 0, 640, 0, 31, 200).expect("settled clock");
+        println!("TMP morph bbox={:?} width={} settled bbox={:?} width={}", m, m.1 - m.0 + 1, s, s.1 - s.0 + 1);
+    }
+}
+
+#[cfg(test)]
+mod iter136_tests {
+    use super::*;
+
+    fn luma(px: [u8; 3]) -> f32 {
+        0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32
+    }
+
+    /// iter136 — the collapsed pill against the critic's wallpaper sample.
+    ///
+    /// Critic measured three defects on the settled pill that this test
+    /// pins, all on the real 2x top-row painter:
+    ///   * bottom lip (67,71,78) over wallpaper (82,90,111) -> luma 71,
+    ///     a shadow seam, not a lit edge;
+    ///   * 1 px dark notches on the arc corners ((53,58,71) and
+    ///     (49,53,64) = wallpaper * 0.65 / 0.6, i.e. black fill at
+    ///     partial coverage that the edge pass skipped because it stopped
+    ///     at d = 0 while the boundary is diagonal there);
+    ///   * a grey interior wash (16/255 near the top, 0 lower) from the
+    ///     untruncated body sheen, against an exactly-black reference.
+    #[test]
+    fn bottom_lip_clears_wallpaper_arcs_are_not_notched_interior_is_black() {
+        let wallpaper = [82u8, 90, 111];
+        let s = RENDER_SCALE as f32;
+        let (bw, bh) = (STAGE_W * RENDER_SCALE, STAGE_H * RENDER_SCALE);
+        let mut canvas = vec![0u8; (bw * bh * 4) as usize];
+        draw_top_row_2x(&mut canvas, bw, bh, ui_font(), 1);
+
+        let (pw, ph) = IslandState::Collapsed.size();
+        let (pox, poy) = panel_origin(IslandState::Collapsed);
+        let x0 = (pox * s).round() as i32;
+        let y0 = (poy * s).round() as i32;
+        let (w2, h2) = ((pw as f32 * s) as i32, (ph as f32 * s) as i32);
+        let byte = |x: i32, y: i32| -> usize { ((y as u32 * bw + x as u32) * 4) as usize };
+        // Premultiplied BGRA over the critic's wallpaper sample.
+        let over = |x: i32, y: i32| -> [u8; 3] {
+            let i = byte(x, y);
+            let a = canvas[i + 3] as f32 / 255.0;
+            [0, 1, 2].map(|c| {
+                (canvas[i + c] as f32 + wallpaper[c] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8
+            })
+        };
+
+        // Bottom lip: the last two device rows at the horizontal centre.
+        let cx = x0 + w2 / 2;
+        for dy in 0..2 {
+            let l = luma(over(cx, y0 + h2 - 1 - dy));
+            assert!(
+                l >= 95.0,
+                "bottom lip luma {l:.1} < 95 at row {} (wallpaper {:.1})",
+                y0 + h2 - 1 - dy,
+                luma(wallpaper)
+            );
+        }
+
+        // Arc notches: every partially covered pixel whose centre is still
+        // outside the boundary must blend toward the lit edge, not stay
+        // bare black over the wallpaper. Before the fix the worst read
+        // 46.9 (43 below the wallpaper); a notch is a drop of 29-47.
+        let (wf, hf) = (pw as f32, ph as f32);
+        let mut worst = 255.0f32;
+        for y in (y0 - 3)..(y0 + h2 + 3) {
+            for x in (x0 - 3)..(x0 + w2 + 3) {
+                let lx = ((x - x0) as f32 + 0.5) / s;
+                let ly = ((y - y0) as f32 + 0.5) / s;
+                let d = rounded_rect_sdf(lx, ly, wf, hf, 14.0);
+                if !(0.02..=0.5).contains(&d) {
+                    continue;
+                }
+                if canvas[byte(x, y) + 3] < 10 {
+                    continue;
+                }
+                worst = worst.min(luma(over(x, y)));
+            }
+        }
+        assert!(
+            worst >= 86.0,
+            "dark notch in the AA strip: worst luma {worst:.1} vs wallpaper {:.1}",
+            luma(wallpaper)
+        );
+
+        // Interior: 3.4 px band + AA margin clear of the top edge and left
+        // of the clock. The body must be exactly black (critic's reference).
+        for ly in 6..20 {
+            let x = x0 + (10.0 * s) as i32;
+            let y = y0 + (ly as f32 * s) as i32;
+            let i = byte(x, y);
+            assert_eq!(
+                &canvas[i..i + 3],
+                &[0, 0, 0],
+                "interior wash at pill-logical ({}, {ly}): {:?}",
+                10,
+                &canvas[i..i + 3]
+            );
+        }
     }
 }

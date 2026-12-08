@@ -298,7 +298,7 @@ const DOT_ACTIVE: [u8; 3] = [0x93, 0xA4, 0xF5]; // #93A4F5 periwinkle active pag
 const LEFT_INSET: f32 = 20.0; // kept: s04 x-start is ~6 right of this but at 360p that edge is +/-3/side — do not chase on soft evidence (iter10 D3)
 const CLOCK_PX: f32 = 36.5; // digit height ~26.4 logical (tallest digit '9' 723/1000 em; 38.0 px measured 28.0, 1 over the 24–27 target — iter10 D3)
 const CLOCK_CY: f32 = 58.5; // glyph band rel y ~45–72, cap centre 58.5 ~= s04 measured 58.8 (was 54.0 with the broken anchor, rendering at 64.7 — iter10 D1)
-const DATE_PX: f32 = 10.5;
+const DATE_PX: f32 = design::T_CAPS; // design token 10.0 (was 10.5)
 const DATE_CY: f32 = 88.5; // glyph band rel y ~84–93
 
 const TILE_TOP: f32 = 25.75; // tile top = tile centre 43.75 - 36/2

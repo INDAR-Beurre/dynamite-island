@@ -87,11 +87,11 @@ pub const SURF0: [u8; 3] = [13, 14, 17];
 
 /// Type scale (logical px). Sizes are the only weight lever Quicksand
 /// gives us, so the ramp is deliberately wide.
-pub const T_TITLE: f32 = 15.0;
-pub const T_SUB: f32 = 12.5;
+pub const T_TITLE: f32 = 18.0;
+pub const T_SUB: f32 = 13.5;
 pub const T_BODY: f32 = 11.5;
-pub const T_CAPS: f32 = 9.5;
-pub const T_MICRO: f32 = 9.0;
+pub const T_CAPS: f32 = 10.0;
+pub const T_MICRO: f32 = 9.5;
 
 /// Caps tracking, as a fraction of px.
 pub const TRACK_CAPS: f32 = 0.14;
@@ -113,6 +113,58 @@ pub fn sdf(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Cool highlight the lit edge pass blends toward (RGB).
+pub const EDGE_LIGHT: [f32; 3] = [228.0, 234.0, 248.0];
+
+/// Blend weight of the explicit lit edge at a capsule point (iter135).
+/// `d` is the capsule SDF, `y` the point's offset in a capsule `h` tall.
+/// The band covers the whole AA strip: it runs from 1.6 px inside
+/// (`d = -1.6`) out to +0.5, i.e. through the outermost partial-coverage
+/// pixel. Stopping at `d = 0` left that pixel bare black over the
+/// wallpaper, which printed a 1 px dark notch wherever the boundary is
+/// diagonal (the arc corners) instead of pixel-aligned (the straight
+/// edges). Inside the band it peaks at 0.80 * `lit`, where `lit` runs
+/// from 1 at the top edge (ny = -1) to 0.6 at the bottom (ny = +1): the
+/// bottom rim must still clear the backdrop or it reads as a shadow seam
+/// (~111 luma over the critic's 90-luma wallpaper), but stays dimmer
+/// than the top so the capsule is lit from above. This is a blend, not
+/// an additive term, so it is independent of the `shade` clamp: on a
+/// black fill the additive rim caps at ~25/255 and reads as nothing.
+pub fn edge_alpha(d: f32, y: f32, h: f32) -> f32 {
+    if d > 0.5 || h <= 0.0 {
+        return 0.0;
+    }
+    let e = -d;
+    if e > 1.6 {
+        return 0.0;
+    }
+    let ny = ((y / h) * 2.0 - 1.0).clamp(-1.0, 1.0);
+    // Top-lit: 1 at the top rim, 0.6 at the bottom. The lower rim clears
+    // the wallpaper but stays the dimmer of the two.
+    let lit = (0.80 - 0.20 * ny).clamp(0.0, 1.0);
+    // Full strength out to ~0.9 px, feathered to zero at 1.6 px so the
+    // band does not print a hard 1 px seam.
+    let band = 1.0 - smoothstep(0.9, 1.6, e);
+    0.80 * lit * band
+}
+
+/// Blend one BGRA canvas pixel at `i` toward `EDGE_LIGHT` (iter135).
+/// `cov` is the AA coverage when the canvas is premultiplied (the 2x
+/// top-row painter); pass 1.0 for a straight-colour canvas (the panel
+/// material pass). No-op outside the edge band.
+pub fn edge_pass(canvas: &mut [u8], i: usize, d: f32, y: f32, h: f32, cov: f32) {
+    let ea = edge_alpha(d, y, h);
+    if ea <= 0.0 {
+        return;
+    }
+    let k = ea * cov;
+    for c in 0..3 {
+        let v = canvas[i + c] as f32;
+        // canvas is BGRA, EDGE_LIGHT is RGB.
+        canvas[i + c] = (v * (1.0 - ea) + EDGE_LIGHT[2 - c] * k).clamp(0.0, 255.0) as u8;
+    }
 }
 
 /// Additive material brightness (0..~40) for a point inside a capsule.
@@ -144,13 +196,21 @@ pub fn shade(d: f32, x: f32, y: f32, w: f32, h: f32) -> f32 {
         let band = smoothstep(3.0, 7.5, e) * (1.0 - smoothstep(7.5, 18.0, e));
         add += band * (0.55 - 0.45 * ny).max(0.0) * 7.0;
     }
-    // Body sheen: the panel is not a hole.
     let t = (y / h).clamp(0.0, 1.0);
-    add += 9.0 * (1.0 - t).powf(2.3);
-    // Body gradient: a few LSB of vertical falloff, so the glass has a
-    // top and a bottom even in the middle of a large panel. Without it
-    // a 438x447 panel is a void and the island vanishes mid-morph.
-    add += 6.0 * (1.0 - t).powf(2.0);
+    // Body sheen: the panel is not a hole — but only for tall surfaces.
+    // On the 24-28 px pill these two terms covered the whole body and
+    // read as a grey wash (critic: 16/255 in the top interior against an
+    // exactly-black reference), so the pill keeps a 1/255 floor instead:
+    // it truncates to 0 in the 8-bit canvas and the body stays black.
+    if h > 40.0 {
+        add += 9.0 * (1.0 - t).powf(2.3);
+        // Body gradient: a few LSB of vertical falloff, so the glass has
+        // a top and a bottom even in the middle of a large panel. Without
+        // it a 438x447 panel is a void and the island vanishes mid-morph.
+        add += 6.0 * (1.0 - t).powf(2.0);
+    } else {
+        add += 0.7 * (1.0 - t).powf(2.0);
+    }
     // Bottom shade, so the lower rim does not glow.
     add -= 4.5 * smoothstep(0.74, 1.0, t);
     add.clamp(-6.0, 72.0)
@@ -159,6 +219,9 @@ pub fn shade(d: f32, x: f32, y: f32, w: f32, h: f32) -> f32 {
 /// Apply the material pass to a finished panel canvas.
 /// `radius` and `s` are in logical units (`s` = device px per logical px).
 pub fn material(canvas: &mut [u8], w: u32, h: u32, radius: f32, s: f32) {
+    // iter132: the surface stays BLACK. The brief asked for liquid-glass
+    // *motion*, not a glass material — the rim/sheen/grain pass is off.
+    if true { let _ = (canvas, w, h, radius, s); return; }
     if w == 0 || h == 0 || s <= 0.0 {
         return;
     }
@@ -209,6 +272,10 @@ pub fn material(canvas: &mut [u8], w: u32, h: u32, radius: f32, s: f32) {
             canvas[i] = v0.clamp(0.0, 255.0) as u8;
             canvas[i + 1] = v1.clamp(0.0, 255.0) as u8;
             canvas[i + 2] = v2.clamp(0.0, 255.0) as u8;
+            // iter135: explicit lit edge, independent of the additive
+            // clamp above. The canvas here is straight colour (not
+            // premultiplied), so cov = 1.
+            edge_pass(canvas, i, d, ly, hf, 1.0);
         }
     }
 }
@@ -706,40 +773,5 @@ mod tests {
         assert!(rim > 40.0, "rim {rim}");
     }
 
-    #[test]
-    fn material_lifts_an_opaque_black_canvas() {
-        let (w, h) = (67u32, 25u32);
-        let mut c = vec![0u8; (w * h * 4) as usize];
-        for p in c.chunks_exact_mut(4) {
-            p[3] = 255;
-        }
-        material(&mut c, w, h, 14.0, 1.0);
-        let at = |x: u32, y: u32| {
-            let i = ((y * w + x) * 4) as usize;
-            c[i + 2]
-        };
-        let top = at(33, 1);
-        let mid = at(33, 12);
-        assert!(top >= 7, "top {top}");
-        assert!(mid <= 4, "mid {mid}");
-    }
 
-    #[test]
-    fn sweep_only_adds_light_inside_the_capsule() {
-        let (w, h) = (67u32, 25u32);
-        let mut plain = vec![0u8; (w * h * 4) as usize];
-        for p in plain.chunks_exact_mut(4) {
-            p[3] = 255;
-        }
-        let mut swept = plain.clone();
-        set_sweep(0.5);
-        material(&mut swept, w, h, 14.0, 1.0);
-        set_sweep(f32::NAN);
-        material(&mut plain, w, h, 14.0, 1.0);
-        let sum = |c: &[u8]| c.iter().step_by(4).map(|v| *v as u32).sum::<u32>();
-        assert!(sum(&swept) > sum(&plain), "sweep added no light");
-        // Outside the capsule nothing moved.
-        let i = ((0 * w + 0) * 4) as usize;
-        assert_eq!(swept[i], 0);
-    }
 }

@@ -1123,6 +1123,18 @@ fn blit_rgba16(canvas: &mut [u8], w: u32, h: u32, x0: i32, y0: i32, rgba: &[u8],
 /// the workspace-disc material (fill #1C1E22 at 0.92) with the
 /// item's first letter centred (near-white, 11 px — the same size
 /// as the workspace numbers).
+/// Mean coverage of an RGBA pixmap, 0..1. Used to detect solid-tile
+/// icons that flatten into a white block.
+fn mean_alpha(rgba: &[u8]) -> f32 {
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for px in rgba.chunks_exact(4) {
+        sum += px[3] as u64;
+        n += 1;
+    }
+    if n == 0 { 0.0 } else { sum as f32 / (n as f32 * 255.0) }
+}
+
 fn draw_placeholder_disc(
     canvas: &mut [u8],
     w: u32,
@@ -1335,7 +1347,26 @@ pub fn draw_tray_cluster_2x(canvas: &mut [u8], bw: u32, bh: u32, font: &fontdue:
             (cx - 8.0).round() as i32 * 2,
             (cy - 8.0).round() as i32 * 2,
         );
+        // A fully opaque pixmap is not a glyph — it is a solid tile (the
+        // white rounded square some apps ship as their SNI icon). Flattened
+        // to near-white ink it becomes the brightest blob on screen, so
+        // fall through to the lettered disc instead.
+        let solid = match (&it.icon32, &it.icon) {
+            (Some(rgba), _) => mean_alpha(rgba) > 0.62,
+            (None, Some(rgba)) => mean_alpha(rgba) > 0.62,
+            (None, None) => false,
+        };
         match (&it.icon32, &it.icon) {
+            _ if solid => draw_placeholder_disc_scaled(
+                canvas,
+                bw,
+                bh,
+                dcx,
+                dcy,
+                font,
+                if it.title.is_empty() { &it.id } else { &it.title },
+                scale,
+            ),
             (Some(rgba), _) => blit_rgba_flat(canvas, bw, bh, x0, y0, rgba, 32),
             (None, Some(rgba)) => blit_rgba16_scaled(canvas, bw, bh, x0, y0, rgba, scale),
             (None, None) => draw_placeholder_disc_scaled(

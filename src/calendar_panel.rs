@@ -208,7 +208,7 @@ const ACCENT: [u8; 3] = [0x7C, 0xA2, 0xF5]; // #7CA2F5 today circle (island acce
 const OVERFLOW_GREY: [u8; 3] = [0x5F, 0x63, 0x68]; // dim overflow days
 const WEEKDAY_GREY: [u8; 3] = [0x9A, 0xA0, 0xA6]; // #9AA0A6 weekday row
 
-const TITLE_PX: f32 = 12.3; // iter13: was 13.0 — measured span 98.7 vs ref 93 on rust12; 12.3 predicts ~93.4
+const TITLE_PX: f32 = design::T_BODY; // design token 11.5 (was 12.3, iter13 calibration). NOTE critic B5: the month reads weaker than the 13.5 px cells; T_TITLE 15.0 shifts the chevron band (iter88 measures CHEV_CY from these metrics) so it needs an on-screen re-calibration, not a constant edit.
 const TITLE_CY: f32 = 7.2; // iter89: 25.5 -> 7.2 (first ink ~5 px below panel top)
 // Month chevrons (iter36 a6b — RESTORED, new purpose): iter24 removed
 // them because the nav discs already cycled menus, but the discs cycle
@@ -247,7 +247,7 @@ pub const CHEV_HIT: f32 = 14.0; // half-size of the 28x28 hit box.
 #[allow(dead_code)] // kept for the documented header geometry; the caps pass renders at design::T_MICRO
 const WEEKDAY_PX: f32 = 11.0;
 const WEEKDAY_CY: f32 = 36.0; // iter89: 54 -> 36 (whole column -18, keeps title->weekday gap)
-const DATE_PX: f32 = 13.0;
+const DATE_PX: f32 = design::T_SUB; // design token 13.5 (was 13.0)
 const OVERFLOW_PX: f32 = 11.5; // design pass: overflow days one step down the type ramp
 
 const COL_X: [f32; 7] = [34.5, 78.5, 122.0, 166.5, 210.5, 254.5, 298.0]; // pitch ~43.75, iter10: was 45.0

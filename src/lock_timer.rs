@@ -77,9 +77,9 @@
 //!   at scale 1.5, so do not chase it).
 //!
 //! => the size is a function of the pill: `text_px(pill_h)` =
-//! pill_h * 0.357 * (2048/1510) (0.357 = reference cap/pill ratio,
-//! 1510/2048 = Inter's digit cap in em). At 24 that is 11.6, at 28
-//! 13.56; the old fixed 17.0/14.4 was tuned to one pill height and
+//! pill_h * 0.40 * (2048/1510) (0.40 = cap/pill ratio; 1510/2048 =
+//! Inter's digit cap in em). At 24 that is 13.0, at 28
+//! 15.2; the old fixed 17.0/14.4 was tuned to one pill height and
 //! measured 0.39 instead of 0.357 once the pill grew.
 //!
 //! # (c) Wiring into main.rs
@@ -111,11 +111,11 @@
 pub const LOCK_W: u32 = 54;
 pub const LOCK_H: u32 = 24;
 
-/// Clock size DERIVED from the pill height (F-E): reference cap/pill
-/// ratio 0.357, Inter digit cap 1510/2048 em. Linear, so a 2x canvas
-/// can pass its doubled height and get the doubled size.
+/// Clock size DERIVED from the pill height: cap/pill ratio 0.40, Inter
+/// digit cap 1510/2048 em. Linear, so a 2x canvas can pass its doubled
+/// height and get the doubled size.
 pub fn text_px(pill_h: f32) -> f32 {
-    pill_h * 0.357 * (2048.0 / 1510.0)
+    pill_h * 0.40 * (2048.0 / 1510.0)
 }
 
 /// Expected lock-icon bbox in design-space px (54x24 canvas), for the
@@ -244,15 +244,10 @@ pub(crate) fn rasterize_cached(
     (m, cov.into())
 }
 
-/// Clock ink token (r1d finding 11): the reference pill clock core
-/// measures (188, 214, 255) #BCD6FF on 25 stills — one cool-neutral
-/// ramp shared with the panel text ("Lock" (201,207,233), uptime
-/// (112,112,120)), strongest on the primary text. Fixed UI colour,
-/// proven: it reads the same under a blue-sky scene (white point
-/// 236,242,254) and a warm indoor scene (228,239,215). The blue
-/// channel CLIPS at 255 in the source, so the true token may be
-/// slightly brighter — #BCD6FF is a lower bound.
-pub const CLOCK_INK: [u8; 3] = [188, 214, 255];
+/// Clock ink token: cool near-white with a small blue lift. The earlier
+/// (188, 214, 255) #BCD6FF token had B-R = 67 and read blue; this token
+/// keeps the same cool cast with B-R = 12.
+pub const CLOCK_INK: [u8; 3] = [236, 240, 248];
 
 /// r1d finding 13: letter tracking as a fraction of text px.
 /// Inter at wght 675 / opsz 24 measures w/cap 3.446 vs reference
