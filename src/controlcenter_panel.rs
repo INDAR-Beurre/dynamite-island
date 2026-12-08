@@ -289,6 +289,7 @@
 //!                    the empty state (count `None`).
 //! ---------------------------------------------------------------------------
 
+use crate::design;
 use fontdue::Font;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -357,6 +358,19 @@ fn accent_glyph() -> (u8, u8, u8) {
     } else {
         C_TOGGLE_ON_GLYPH
     }
+}
+
+/// One semantic rule for all four quick tiles: ON is the single accent
+/// (accent disc, on-accent glyph); OFF is a quiet raised surface
+/// (SURF2 disc, tertiary glyph). State is the only variable — no
+/// per-tile green/blue tints.
+fn tile_state_colors(on: bool) -> ((u8, u8, u8), (u8, u8, u8)) {
+    let (disc, ink) = if on {
+        (design::ACCENT, design::ON_ACCENT)
+    } else {
+        (design::SURF2, design::INK3)
+    };
+    ((disc[0], disc[1], disc[2]), (ink[0], ink[1], ink[2]))
 }
 
 pub const C_TOGGLE_ON: (u8, u8, u8) = (147, 164, 245); // #93A4F5, video
@@ -3066,6 +3080,10 @@ pub fn draw_controlcenter_panel(
 ) {
     debug_assert_eq!((w, h), (CC_W, CC_H));
     let l = cc_layout();
+    // The panel is 1x while morphing and 2x when settled (main.rs);
+    // every new design:: call below is in device px, so scale from the
+    // logical layout rather than assuming 1.
+    let s = w as f32 / CC_W as f32;
 
     // Opaque capsule. The old live-backdrop frost sampled a blurred
     // frame for every one of the 438x447 pixels on every draw and let
@@ -3085,44 +3103,45 @@ pub fn draw_controlcenter_panel(
         }
     }
 
-    // --- Header: live time left (14 px, regular — video is small/light,
-    // critic defect 5: QS rendered ~20 px bold), live battery right.
-    // `data.time_hhmm` / `data.battery_pct` are live when the caller
-    // builds the data with `ControlCenterData::live()` (iter9); the
-    // frozen s07 values live only in `video_defaults()`. ---
-    draw_text(
-        canvas, w, h, ui_font, &data.time_hhmm, 14.0, l.header.x, l.header.y,
-        C_PRIMARY, false,
+    // --- Header: the clock is the hero (T_TITLE, INK); the battery
+    // cluster is demoted to one quiet micro line (T_MICRO, INK3),
+    // right-anchored to the same content edge as before. ---
+    design::text(
+        canvas, w, h, ui_font, &data.time_hhmm,
+        l.header.x * s, l.header.y * s,
+        design::Style::new(design::T_TITLE * s, design::INK),
     );
     if let Some(pct) = data.battery_pct {
-        // Battery cluster, right-aligned to content edge (x = 424):
-        // icon 20x11 + 5 gap + "81%" 12 px. Total width ~20+5+~22 = ~47.
         let pct_text = format!("{pct}%");
-        let pct_w = text_width(ui_font, &pct_text, 12.0);
-        let pct_x = l.header.x + l.header.w - pct_w;
-        let icon_x = pct_x - 5.0 - 24.0; // 20 body + 2 nub + 2 right pad
-        draw_battery(canvas, w, h, icon_x, l.header.y + 5.5, pct, C_PRIMARY);
-        draw_text(
-            canvas, w, h, ui_font, &pct_text, 12.0, pct_x, l.header.y + 4.0,
-            C_PRIMARY, false,
+        let micro_ink3 = design::Style::new(design::T_MICRO * s, design::INK3);
+        let pct_w = design::width(ui_font, &pct_text, micro_ink3);
+        let right = (l.header.x + l.header.w) * s;
+        // 20 body + 2 nub + 2 right pad + 5 gap, all in device px.
+        let icon_x = right - pct_w - (5.0 + 24.0) * s;
+        draw_battery(
+            canvas, w, h, icon_x / s, l.header.y + 5.5, pct,
+            (design::INK2[0], design::INK2[1], design::INK2[2]),
         );
-        // iter90: power-source text, right-aligned to end 8 px left
-        // of the battery icon (same 12 px as the % text). Room check:
-        // the time ends ~x50 and the icon starts ~x374, so even the
-        // longest text ("Plugged in · 999 W", ~115 px) clears both.
+        design::text_mid_r(
+            canvas, w, h, ui_font, &pct_text, right, l.header.cy() * s,
+            micro_ink3,
+        );
+        // Power-source text shares the same micro line, ending 8 px
+        // left of the battery icon.
         if let Some(src) = &data.power_source_text {
-            let src_w = text_width(ui_font, src, 12.0);
-            draw_text(
-                canvas, w, h, ui_font, src, 12.0, icon_x - 8.0 - src_w,
-                l.header.y + 4.0, C_PRIMARY, false,
+            design::text_mid_r(
+                canvas, w, h, ui_font, src, icon_x - 8.0 * s,
+                l.header.cy() * s, micro_ink3,
             );
         }
     }
 
-    // --- Header divider (iter91): 1 px hairline under the header row,
-    // full content width — groups clock + power/battery into one
-    // header band (iter90 beauty: "No divider, no grouping"). ---
-    fill_rounded_rect(canvas, w, h, l.header_divider, 0.5, C_HEADER_DIVIDER);
+    // --- Header divider: one quiet ink rule, full content width. ---
+    design::rule(
+        canvas, w, h,
+        l.header_divider.x * s, l.header_divider.y * s,
+        l.header_divider.w * s, 0.14,
+    );
 
     // --- Bluetooth submenu replaces the whole body but keeps the
     // --- same header (and the same 438x447 panel geometry). ---
@@ -3135,23 +3154,20 @@ pub fn draw_controlcenter_panel(
         return;
     }
 
-    // --- Toggle grid: 2x2 pills. iter103 (Builder B): the pill fill
-    // --- is the same frost as the panel (neutralised live sample +
-    // --- high-pass deviation, own darker floor) whenever a live
-    // --- frame exists; the flat C_PILL_BG survives only as the
-    // --- no-live-frame fallback. Circles, glyphs, labels unchanged.
-    // --- MERGE: the live frame is already neutralised at capture
-    // --- (Builder A), so the frost fn reads lb.sample() directly.
+    // --- Toggle grid: 2x2 cards (design::card, SURF1) on the exact
+    // --- 201x52 pill rects. The state reads twice: the disc (ACCENT
+    // --- when on, SURF2 when off) and the caps kicker over the value.
+    // --- No frost: a solid card keeps the panel legible over video.
     for (i, def) in TOGGLES.iter().enumerate() {
         let pill = l.toggle_pills[i];
         let circle = l.toggle_circles[i];
         let on = data.toggle(def.key);
-        fill_rounded_rect(canvas, w, h, pill, PILL_R, C_PILL_BG);
-        let (circle_bg, glyph_rgb) = if on {
-            (accent(), accent_glyph()) // live theme accent + adaptive glyph
-        } else {
-            (C_TOGGLE_OFF, C_TOGGLE_OFF_GLYPH)
-        };
+        design::card(
+            canvas, w, h,
+            pill.x * s, pill.y * s, pill.w * s, pill.h * s,
+            PILL_R * s, design::SURF1,
+        );
+        let (circle_bg, glyph_rgb) = tile_state_colors(on);
         fill_rounded_rect(canvas, w, h, circle, CIRCLE_D / 2.0, circle_bg);
         if def.key == ToggleKey::Focus {
             // Procedural target glyph — no font codepoint needed.
@@ -3162,13 +3178,22 @@ pub fn draw_controlcenter_panel(
                 glyph_rgb,
             );
         }
-        // Name (12 px bold) + subtext (10 px, brighter secondary —
-        // iter85: the old 9 px #9AA0A6 failed legibility), left-aligned
-        // at pill_x + 67, vertically centred as a two-line block.
+        // Caps kicker (T_CAPS, INK3) over the state value (T_SUB, INK),
+        // left-aligned at pill_x + 67 — same column as before, with the
+        // two-line block re-centred for the new sizes.
         let tx = pill.x + TEXT_DX;
-        draw_text(canvas, w, h, ui_font, def.name, 12.0, tx, pill.y + 15.0, C_PRIMARY, false);
+        let label = def.name.to_uppercase();
+        design::text(
+            canvas, w, h, ui_font, &label,
+            tx * s, (pill.y + 13.0) * s,
+            design::caps(design::T_CAPS * s, design::INK3),
+        );
         let sub = data.subtext(def);
-        draw_text(canvas, w, h, ui_font, &sub, 10.0, tx, pill.y + 27.0, C_SECONDARY, false);
+        design::text(
+            canvas, w, h, ui_font, &sub,
+            tx * s, (pill.y + 26.0) * s,
+            design::Style::new(design::T_SUB * s, design::INK),
+        );
     }
 
     // --- Sliders: thick pill bars (h 36, iter85 — was 20, no knob),
@@ -3188,19 +3213,31 @@ pub fn draw_controlcenter_panel(
     // pending, say so truthfully instead of claiming "All caught up".
     // The per-notification LIST rows have no video spec yet — that
     // design is still open, do not invent it here.
-    // iter85 (R3): the inset CARD, sized to its content with 12 px
-    // padding (308..407) and a 14 px panel bottom margin below it —
-    // no dead band anywhere in the panel.
-    // iter91 (R3): 8 px padding (296..387, 91 tall), card colour
-    // (13,12,15) — the video's subtle inset, not a grey slab. ---
-    // iter103 (Builder B): same frost as the toggle pills (see the
-    // grid comment above); flat C_NOTIF_CARD is the
-    // no-live-frame fallback. Bell circle + texts unchanged.
-    fill_rounded_rect(canvas, w, h, l.notif_card, NOTIF_CARD_R, C_NOTIF_CARD);
-    fill_rounded_rect(canvas, w, h, l.bell_circle, BELL_D / 2.0, C_BELL_BG);
+    // The 410x91 card keeps its rect; it is now a SURF1 design::card
+    // with a 2 px ACCENT rule inside the left edge, so a notification
+    // reads as a surface rather than a flat grey slab. ---
+    design::card(
+        canvas, w, h,
+        l.notif_card.x * s, l.notif_card.y * s,
+        l.notif_card.w * s, l.notif_card.h * s,
+        NOTIF_CARD_R * s, design::SURF1,
+    );
+    // 2 px accent rule inset along the card's left edge.
+    design::fill_rr(
+        canvas, w, h,
+        (l.notif_card.x + 3.0) * s, (l.notif_card.y + 14.0) * s,
+        2.0 * s, (l.notif_card.h - 28.0) * s,
+        1.0 * s, design::ACCENT,
+    );
+    design::disc(
+        canvas, w, h,
+        l.bell_circle.cx() * s, l.bell_circle.cy() * s,
+        (BELL_D / 2.0) * s, design::SURF2,
+    );
     draw_icon(
         canvas, w, h, icon_font, "notifications_none", 16.0,
-        l.bell_circle.cx(), l.bell_circle.cy(), C_SECONDARY,
+        l.bell_circle.cx(), l.bell_circle.cy(),
+        (design::INK2[0], design::INK2[1], design::INK2[2]),
     );
     match data.notification_count {
         Some(n) if n > 0 => {
@@ -3209,41 +3246,55 @@ pub fn draw_controlcenter_panel(
             } else {
                 format!("{n} notifications")
             };
-            draw_text_centered(
-                canvas, w, h, ui_font, &title, 13.0, CC_W as f32 / 2.0,
-                l.notif_title.y, C_PRIMARY, true,
+            design::text_c(
+                canvas, w, h, ui_font, &title, (CC_W as f32 / 2.0) * s,
+                l.notif_title.y * s,
+                design::Style::new(design::T_SUB * s, design::INK),
             );
             let since = format!("{n} unread since {}", data.notifications_since_hhmm);
-            draw_text_centered(
-                canvas, w, h, ui_font, &since, 10.0, CC_W as f32 / 2.0,
-                l.notif_sub.y, C_SECONDARY, false,
+            design::text_c(
+                canvas, w, h, ui_font, &since, (CC_W as f32 / 2.0) * s,
+                l.notif_sub.y * s,
+                design::Style::new(design::T_MICRO * s, design::INK3),
             );
         }
         _ => {
-            draw_text_centered(
-                canvas, w, h, ui_font, "All caught up", 13.0, CC_W as f32 / 2.0,
-                l.notif_title.y, C_PRIMARY, true,
+            design::text_c(
+                canvas, w, h, ui_font, "All caught up", (CC_W as f32 / 2.0) * s,
+                l.notif_title.y * s,
+                design::Style::new(design::T_SUB * s, design::INK),
             );
             let since = format!("Nothing new since {}", data.notifications_since_hhmm);
-            draw_text_centered(
-                canvas, w, h, ui_font, &since, 10.0, CC_W as f32 / 2.0,
-                l.notif_sub.y, C_SECONDARY, false,
+            design::text_c(
+                canvas, w, h, ui_font, &since, (CC_W as f32 / 2.0) * s,
+                l.notif_sub.y * s,
+                design::Style::new(design::T_MICRO * s, design::INK3),
             );
         }
     }
 
-    // --- Power levels: three pills, the active one in the theme accent. ---
+    // --- Power levels: three equal buttons; the active one is an
+    // accent-wash surface with an accent hairline and ink label, the
+    // other two stay quiet (transparent, tertiary ink). ---
     let level = live_power_level() as usize;
     for (i, btn) in l.power_buttons.iter().enumerate() {
-        let (bg, fg) = if i == level {
-            (accent(), C_TOGGLE_ON_GLYPH)
-        } else {
-            (C_PILL_BG, C_SECONDARY)
-        };
-        fill_rounded_rect(canvas, w, h, *btn, POWER_R, bg);
-        draw_text_centered(
-            canvas, w, h, ui_font, POWER_LEVELS[i].0, 11.0,
-            btn.cx(), btn.y + 10.0, fg, false,
+        let selected = i == level;
+        if selected {
+            design::fill_rr(
+                canvas, w, h,
+                btn.x * s, btn.y * s, btn.w * s, btn.h * s,
+                POWER_R * s, design::ACCENT_WASH,
+            );
+            stroke_rounded_rect(
+                canvas, w, h, *btn, POWER_R, 1.0,
+                (design::ACCENT[0], design::ACCENT[1], design::ACCENT[2]),
+            );
+        }
+        let fg = if selected { design::INK } else { design::INK3 };
+        design::text_mid_c(
+            canvas, w, h, ui_font, POWER_LEVELS[i].0,
+            btn.cx() * s, btn.cy() * s,
+            design::Style::new(design::T_BODY * s, fg),
         );
     }
 }
@@ -3267,8 +3318,9 @@ fn thumb_cx(track: Rect, level: f32) -> f32 {
     track.x + track.w * level
 }
 
-/// One slider row: 11 px secondary label, 36 px pill track, periwinkle
-/// fill, WHITE Ø28 thumb with a thin dark ring (iter85 — the old
+/// One slider row: T_CAPS ink3 kicker with a T_MICRO ink2 percentage
+/// on the right, a 36 px SURF2 groove with an accent fill, a WHITE Ø28
+/// thumb with a thin dark ring and a 5 px accent core (iter85 — the old
 /// knob-less 20 px bar rendered 0% as a dead grey bar; a 0% slider now
 /// still shows its track and its thumb clearly), dark-navy glyph at
 /// the left INSIDE the fill when the fill is wide enough, otherwise
@@ -3291,11 +3343,26 @@ fn draw_slider(
     level: f32,
 ) {
     let level = level.clamp(0.0, 1.0);
-    draw_text(
-        canvas, w, h, ui_font, label, 11.0, label_rect.x, label_rect.y,
-        C_SECONDARY, false,
+    let s = w as f32 / CC_W as f32;
+    // Caps kicker left, live percentage right — same label band.
+    let caps_label = label.to_uppercase();
+    design::text(
+        canvas, w, h, ui_font, &caps_label,
+        label_rect.x * s, label_rect.y * s,
+        design::caps(design::T_CAPS * s, design::INK3),
     );
-    fill_rounded_rect(canvas, w, h, track, TRACK_R, C_SLIDER_TRACK);
+    design::text_r(
+        canvas, w, h, ui_font, &format!("{}%", (level * 100.0).round() as i32),
+        (CC_W as f32 - CC_PAD) * s, label_rect.y * s,
+        design::Style::new(design::T_MICRO * s, design::INK2),
+    );
+    // Recessed track: SURF2 groove with a 1 px dark inner lip along the
+    // straight part of the top edge (clipped clear of both end caps).
+    design::fill_rr(
+        canvas, w, h,
+        track.x * s, track.y * s, track.w * s, track.h * s,
+        TRACK_R * s, design::SURF2,
+    );
     let fill_w = track.w * level;
     if fill_w > 0.0 {
         // iter107: the fill's leading edge IS the value edge, so it is
@@ -3335,6 +3402,15 @@ fn draw_slider(
             );
         }
     }
+    // Inner top lip, above the fill so the groove reads continuous.
+    // It only touches the track's top row (y .. y+1), leaving the
+    // y+2/y+3 fill-measurement rows untouched.
+    design::fill_rr(
+        canvas, w, h,
+        (track.x + TRACK_R) * s, (track.y + 0.25) * s,
+        (track.w - 2.0 * TRACK_R) * s, 0.5 * s,
+        0.0, design::SURF0,
+    );
     // Thumb: white disc + thin dark ring, on top of fill and track.
     // Drawn even at 0% (fill_w == 0) — that is the whole point: the
     // 0% state keeps a visible handle instead of a dead bar.
@@ -3346,6 +3422,9 @@ fn draw_slider(
         C_THUMB,
     );
     stroke_circle(canvas, w, h, tcx, track.cy(), THUMB_D / 2.0 - 0.75, 1.5, C_THUMB_RING);
+    // 5 px accent core in the knob — the value colour, carried into the
+    // handle, without disturbing the white rim the pixel test measures.
+    design::disc(canvas, w, h, tcx * s, track.cy() * s, 5.0 * s, design::ACCENT);
     // Glyph: inside the fill (dark navy) when the fill is wide enough
     // to hold it clear of the thumb (fill_w >= 48: glyph ink ends
     // ~track.x+26, thumb starts at fill end - 14 >= track.x+34);
@@ -4728,3 +4807,4 @@ mod iter108_tests {
         assert_profile_close("cc-bell-O34", &prof, &ideal, BELL_D);
     }
 }
+

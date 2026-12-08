@@ -72,6 +72,8 @@ use std::sync::OnceLock;
 
 use fontdue::{Font, FontSettings};
 
+use crate::design;
+
 // ---------------------------------------------------------------------------
 // Colours / geometry (see module docs)
 // r1d findings 1/4/5: the reference power panel measures 316x118
@@ -89,16 +91,21 @@ use fontdue::{Font, FontSettings};
 pub const PANEL_W: u32 = 316;
 pub const PANEL_H: u32 = 118;
 
+#[allow(dead_code)] // colour contract kept; design pass uses INK/ON_ACCENT
 const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 // r1d finding 4 / brief §11: the reference's cool-neutral text ramp.
 // "Lock" label core reads (201, 207, 233) in the reference (B-R = 32),
 // not pure white; uptime reads (112, 112, 120).
+#[allow(dead_code)] // colour contract kept; design pass uses INK2/INK4
 const LABEL_TEXT: [u8; 3] = [0xC9, 0xCF, 0xE9]; // (201, 207, 233)
 // Dark navy lock glyph on the periwinkle disc (reference pixel, iter8).
+#[allow(dead_code)] // colour contract kept; design pass uses ON_ACCENT
 const LOCK_GLYPH: [u8; 3] = [0x31, 0x54, 0x95]; // #315495 (49,84,149)
 // r1d finding 4: reference inactive disc fill (25, 26, 31).
+#[allow(dead_code)] // colour contract kept; design pass uses SURF2
 const BUTTON_BG: [u8; 3] = [0x19, 0x1A, 0x1F]; // (25, 26, 31)
 // Brief §11: reference uptime ink (112, 112, 120).
+#[allow(dead_code)] // colour contract kept; design pass uses INK4
 const SECONDARY_TEXT: [u8; 3] = [0x70, 0x70, 0x78]; // (112, 112, 120)
 
 const UPTIME_PX: f32 = 11.0;
@@ -321,6 +328,7 @@ struct TextRow {
     ascent: f32,
 }
 
+#[allow(dead_code)] // superseded by design::text in the panel body
 fn layout_text(font: &Font, text: &str, px: f32) -> TextRow {
     let mut glyphs = Vec::new();
     let mut width = 0.0f32;
@@ -361,6 +369,7 @@ fn blit_glyph(
 }
 
 /// Draw `text` centred on `cx`, with its top edge at `top_y`.
+#[allow(dead_code)] // superseded by design::text_c / text_mid_c
 fn draw_text_centred(
     canvas: &mut [u8],
     w: u32,
@@ -413,39 +422,48 @@ fn draw_icon_glyph(
 // Same centres/sizes as the glyph path; white on the grey discs, dark navy
 // on the centre (periwinkle) disc.
 // ---------------------------------------------------------------------------
-fn draw_fallback_icon(canvas: &mut [u8], w: u32, h: u32, idx: usize, cx: f32, cy: f32, bg: [u8; 3]) {
+fn draw_fallback_icon(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    idx: usize,
+    cx: f32,
+    cy: f32,
+    bg: [u8; 3],
+    ink: [u8; 3],
+) {
     // The shape offsets below are logical; `fill_circle`/`fill_rect`/
-    // `fill_triangle` scale their own geometry from `w`.
+    // `fill_triangle` scale their own geometry from `w`. `bg` is the disc
+    // fill (cut-outs), `ink` the glyph colour from the design ramp.
     match idx {
         // 0 dark_mode: crescent moon (disc minus offset disc in button bg).
         0 => {
-            fill_circle(canvas, w, h, cx - 1.0, cy, 9.0, WHITE);
+            fill_circle(canvas, w, h, cx - 1.0, cy, 9.0, ink);
             fill_circle(canvas, w, h, cx + 3.5, cy - 3.5, 8.0, bg);
         }
         // 1 logout: door frame + arrow pointing right out of it.
         1 => {
-            fill_rect(canvas, w, h, cx - 8.0, cy - 7.0, cx - 6.0, cy + 7.0, WHITE);
-            fill_rect(canvas, w, h, cx - 8.0, cy - 7.0, cx + 1.0, cy - 5.0, WHITE);
-            fill_rect(canvas, w, h, cx - 8.0, cy + 5.0, cx + 1.0, cy + 7.0, WHITE);
-            fill_rect(canvas, w, h, cx - 6.0, cy - 1.0, cx + 4.0, cy + 1.0, WHITE);
+            fill_rect(canvas, w, h, cx - 8.0, cy - 7.0, cx - 6.0, cy + 7.0, ink);
+            fill_rect(canvas, w, h, cx - 8.0, cy - 7.0, cx + 1.0, cy - 5.0, ink);
+            fill_rect(canvas, w, h, cx - 8.0, cy + 5.0, cx + 1.0, cy + 7.0, ink);
+            fill_rect(canvas, w, h, cx - 6.0, cy - 1.0, cx + 4.0, cy + 1.0, ink);
             fill_triangle(
                 canvas, w, h,
                 (cx + 4.0, cy - 4.0),
                 (cx + 4.0, cy + 4.0),
                 (cx + 9.0, cy),
-                WHITE,
+                ink,
             );
         }
         // 2 lock (centre): shackle arc + body + keyhole dot.
-        //     Dark navy on the periwinkle disc (same as the glyph path);
-        //     the keyhole stays the disc colour (bg).
+        //     The keyhole stays the disc colour (bg).
         2 => {
             ring_segment(
                 canvas, w, h, cx, cy - 3.0, 6.0, 2.5,
                 std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2,
-                LOCK_GLYPH,
+                ink,
             );
-            fill_rect(canvas, w, h, cx - 7.0, cy - 2.0, cx + 7.0, cy + 8.0, LOCK_GLYPH);
+            fill_rect(canvas, w, h, cx - 7.0, cy - 2.0, cx + 7.0, cy + 8.0, ink);
             fill_circle(canvas, w, h, cx, cy + 2.0, 1.5, bg);
         }
         // 3 refresh: ring with gap + arrowhead at the gap end.
@@ -453,14 +471,14 @@ fn draw_fallback_icon(canvas: &mut [u8], w: u32, h: u32, idx: usize, cx: f32, cy
             ring_segment(
                 canvas, w, h, cx, cy, 9.0, 2.5,
                 -0.9, 0.45,
-                WHITE,
+                ink,
             );
             fill_triangle(
                 canvas, w, h,
                 (cx + 8.0, cy - 8.0),
                 (cx + 2.0, cy - 6.0),
                 (cx + 8.0, cy - 2.0),
-                WHITE,
+                ink,
             );
         }
         // 4 power_settings_new: ring with top gap + vertical bar.
@@ -468,9 +486,9 @@ fn draw_fallback_icon(canvas: &mut [u8], w: u32, h: u32, idx: usize, cx: f32, cy
             ring_segment(
                 canvas, w, h, cx, cy, 9.0, 2.5,
                 -std::f32::consts::FRAC_PI_2, 0.5,
-                WHITE,
+                ink,
             );
-            fill_rect(canvas, w, h, cx - 1.25, cy - 10.0, cx + 1.25, cy + 1.0, WHITE);
+            fill_rect(canvas, w, h, cx - 1.25, cy - 10.0, cx + 1.25, cy + 1.0, ink);
         }
     }
 }
@@ -499,23 +517,34 @@ pub fn draw_power_panel(
         (h as f32 - scale_of(w) * PANEL_H as f32).abs() < 1.5,
         "power panel canvas {w}x{h} is not a scaled {PANEL_W}x{PANEL_H}"
     );
+    let s = scale_of(w);
 
-    // (a) Uptime line: 11px, (112,112,120), centred, top y=17.3.
+    // (a) Uptime line: design micro-caps (9 px, 0.14 tracking, INK4) on
+    // the OLD 11 px baseline, so the measured line position is unchanged.
     let uptime = if uptime_text.is_empty() {
         uptime_string()
     } else {
         uptime_text.to_string()
     };
-    draw_text_centred(
+    let old_baseline = PANEL_H as f32 * UPTIME_TOP_FRAC * s
+        + font
+            .horizontal_line_metrics(UPTIME_PX * s)
+            .map(|lm| lm.ascent)
+            .unwrap_or(UPTIME_PX * s);
+    let caps_px = design::T_MICRO * s;
+    let caps_ascent = font
+        .horizontal_line_metrics(caps_px)
+        .map(|lm| lm.ascent)
+        .unwrap_or(caps_px);
+    design::text_c(
         canvas,
         w,
         h,
         font,
-        &uptime,
-        UPTIME_PX,
-        PANEL_W as f32 / 2.0,
-        (PANEL_H as f32 * UPTIME_TOP_FRAC),
-        SECONDARY_TEXT,
+        &uptime.to_uppercase(),
+        (PANEL_W as f32 / 2.0) * s,
+        old_baseline - caps_ascent,
+        design::caps(caps_px, design::INK4),
     );
 
     // (b) Five circles + icons, left->right:
@@ -531,43 +560,68 @@ pub fn draw_power_panel(
         let cx = cx_f * PANEL_W as f32;
         let centre = idx == 2;
         // Single centreline: every disc at 0.5175xH (r1d §17).
-        let (r, fill, icon_px, glyph_rgb) = if centre {
-            // iter36 a6b: the centre disc IS the island accent — it
-            // follows the current theme live (library palette slot 3;
-            // library::DEFAULT_ACCENT #7C96D5 when no theme is set).
-            // The navy glyph only reads on a light disc; on a dark /
-            // saturated accent (e.g. anime #2B7DE9) it flips to white.
-            let accent = crate::library::theme_accent();
-            let lum = (0.299 * accent.0 as f32
-                + 0.587 * accent.1 as f32
-                + 0.114 * accent.2 as f32)
-                / 255.0;
-            let glyph = if lum < 0.5 { WHITE } else { LOCK_GLYPH };
-            // (fill is [u8; 3] here, like BUTTON_BG — convert.)
-            (btn_r, [accent.0, accent.1, accent.2], CENTRE_ICON_PX, glyph)
+        // Design pass: inactive = SURF2 + 1 px INK4 hairline + INK3 glyph;
+        // selected = ACCENT + ON_ACCENT glyph + ACCENT_WASH halo ring
+        // ~2 px outside the (unchanged) disc radius.
+        let (icon_px, glyph_rgb) = if centre {
+            design::ring(
+                canvas,
+                w,
+                h,
+                cx * s,
+                row_cy * s,
+                (btn_r + 2.0 + 1.5) * s,
+                3.0 * s,
+                design::ACCENT_WASH,
+            );
+            design::disc(canvas, w, h, cx * s, row_cy * s, btn_r * s, design::ACCENT);
+            (CENTRE_ICON_PX, design::ON_ACCENT)
         } else {
-            (btn_r, BUTTON_BG, ICON_PX, WHITE)
+            design::disc(canvas, w, h, cx * s, row_cy * s, btn_r * s, design::SURF2);
+            design::ring(
+                canvas,
+                w,
+                h,
+                cx * s,
+                row_cy * s,
+                btn_r * s,
+                1.0 * s,
+                design::INK4,
+            );
+            (ICON_PX, design::INK3)
         };
-        fill_circle(canvas, w, h, cx, row_cy, r, fill);
         match icon {
             Some(f) => draw_icon_glyph(canvas, w, h, f, ICONS[idx], icon_px, cx, row_cy, glyph_rgb),
-            None => draw_fallback_icon(canvas, w, h, idx, cx, row_cy, fill),
+            None => draw_fallback_icon(
+                canvas,
+                w,
+                h,
+                idx,
+                cx,
+                row_cy,
+                if centre { design::ACCENT } else { design::SURF2 },
+                glyph_rgb,
+            ),
         }
     }
 
-    // (c) "Lock" label under the centre circle: 12.5px Bold,
-    //     cool-neutral (201,207,233) — brief §11 — top y=84.2 (was
-    //     pure white at 107 on the 400x150 panel).
-    draw_text_centred(
+    // (c) "Lock" label under the centre circle: design caps (T_CAPS,
+    //     INK2) on the OLD optical centre (top 84.2 + half a 12.5 px
+    //     line), so the label keeps its measured position.
+    let old_label_top = PANEL_H as f32 * LABEL_TOP_FRAC * s;
+    let old_label_h = font
+        .horizontal_line_metrics(LABEL_PX * s)
+        .map(|lm| lm.ascent - lm.descent)
+        .unwrap_or(LABEL_PX * s);
+    design::text_mid_c(
         canvas,
         w,
         h,
         font,
         "Lock",
-        LABEL_PX,
-        PANEL_W as f32 / 2.0,
-        (PANEL_H as f32 * LABEL_TOP_FRAC),
-        LABEL_TEXT,
+        (PANEL_W as f32 / 2.0) * s,
+        old_label_top + old_label_h * 0.5,
+        design::caps(design::T_CAPS * s, design::INK2),
     );
 }
 

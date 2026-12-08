@@ -1,5 +1,9 @@
 # dynamite-rust — STATUS
 
+**DO NOT DEPLOY from this checkout.** It rebuilt the 2026-12-05 regression
+(old workspace-disc pill, lost theme apply). Canonical known-good binary:
+`~/.local/share/dynamite-island/dynamite-rust`.
+
 All nine island states are implemented and reachable over the control socket:
 Collapsed, ControlCenter, Music, Calendar, Themes, Clipboard, Wallpapers,
 Dictation, Lockscreen — plus the owner's additions (Bluetooth submenu,
@@ -27,3 +31,9 @@ ledger). Ground-truth reference frames live in `docs/reference/`.
 
 ## Log
 - (build pending)
+
+## Wallpaper library maintenance (2026-12-06)
+- Repaired 16 truncated library images and regenerated missing/partial thumbnails with `scripts/wallpaper_library.py`.
+- Added 25 verified SFW Wallhaven wallpapers across the existing themes (81 total); sources and tags recorded in `~/.config/dynamite-rust/library/sources.json`.
+- `python scripts/wallpaper_library.py` verifies all 81 images and 162 thumbnails.
+- Updated the live filmstrip test for a mutable library size; `cargo test --offline` is otherwise 317/318 (pre-existing `iter108_tests::upscale_region_perf` budget failure).

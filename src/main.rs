@@ -111,6 +111,7 @@ use smithay_client_toolkit::{
 // lockscreen preview wired in iter 10 — draw-only, see lockscreen.rs).
 mod calendar_panel;
 mod controlcenter_panel;
+mod design; // shared ink/surface/type tokens + material pass
 mod dictation_canvas; // waveform rendered inside the island pill
 mod launcher_panel;
 mod launcher_icons; // iter17: real video-set icons (blitted by launcher_panel.rs)
@@ -1053,6 +1054,25 @@ fn ws_visible_tags(active: u8) -> [u8; WS_COUNT] {
         *slot = start + i as u8;
     }
     out
+}
+
+/// Workspace discs live INSIDE the pill and pop out to its left on
+/// hover (owner: the always-on row read as an old bar config and was
+/// clutter). 0 = hidden behind the capsule, 1 = fully out. Stored as
+/// f32 bits in an atomic so the disc painters can read it without
+/// threading a parameter through every draw entry point, and default
+/// 1.0 so the geometry/pixel tests keep measuring the deployed pose.
+static WS_POP_BITS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x3F80_0000);
+/// How far a disc travels out of the capsule (px, stage scale).
+const WS_POP_TRAVEL: f32 = 24.0;
+
+fn ws_pop() -> f32 {
+    f32::from_bits(WS_POP_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn set_ws_pop(v: f32) {
+    WS_POP_BITS.store(v.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
 fn workspace_disc_centres() -> [(f32, f32); WS_COUNT] {
@@ -2687,6 +2707,13 @@ fn draw_panel_into(
             themes_panel::draw_themes_panel_live(canvas, w, h, font, theme_selected);
         }
     }
+
+    // Material: one lit rim + body sheen over the finished capsule, so
+    // every panel reads as the same object. Skipped for the fullscreen
+    // lockscreen (no capsule) — it has its own veil.
+    if state != IslandState::Lockscreen {
+        design::material(canvas, w, h, radius, s);
+    }
 }
 
 /// Copy a premultiplied panel scratch onto a stage canvas at (ox, oy).
@@ -2807,10 +2834,15 @@ fn draw_top_row_2x(
                 continue;
             }
             let i = ((dy * bw + dx) * 4) as usize;
+            // Material (same additive rim + sheen the panels get from
+            // design::material): the collapsed pill is painted straight
+            // into the stage, so it needs the shade inline.
+            let add = design::shade(d, lx, ly, wf, hf) * a;
+            let lift = |v: u8| (v as f32 + add).clamp(0.0, 255.0) as u8;
             // Premultiplied BGRA over the cleared region: exact copy.
-            canvas[i] = p[2];
-            canvas[i + 1] = p[1];
-            canvas[i + 2] = p[0];
+            canvas[i] = lift(p[2]);
+            canvas[i + 1] = lift(p[1]);
+            canvas[i + 2] = lift(p[0]);
             canvas[i + 3] = p[3];
         }
     }
@@ -2840,6 +2872,7 @@ fn draw_top_row_2x(
             tag == active_tag_cached(),
             tag_state_cached().is_occupied(tag),
             WS_LABELS[(tag - 1) as usize],
+            1.0,
         );
     }
     crate::tray::draw_tray_cluster_2x(canvas, bw, bh, font, s);
@@ -2928,7 +2961,14 @@ fn draw_workspace_disc_flat_2x(
     active: bool,
     occupied: bool,
     label: &str,
+    op: f32,
 ) {
+    let pop = ws_pop();
+    if pop <= 0.004 || op <= 0.0 {
+        return;
+    }
+    let op = op * pop;
+    let cx = cx + (1.0 - pop) * WS_POP_TRAVEL;
     const SS: usize = 4;
     let s = RENDER_SCALE as f32;
     let r = WS_DISC_R * s;
@@ -2957,16 +2997,24 @@ fn draw_workspace_disc_flat_2x(
                     a_sum += (r + 0.5 - d).clamp(0.0, 1.0);
                 }
             }
-            let cov = a_sum / (SS * SS) as f32;
+            let cov = a_sum / (SS * SS) as f32 * op;
             if cov <= 0.0 {
                 continue;
             }
+            // Lit rim, matching the panel material (design::shade): a
+            // 1.4 px band inside the silhouette, brightest at the
+            // top-left, zero at the centre so the fill colour tests
+            // keep sampling the same value.
+            let d_c = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let rim_u = ((r - d_c) / 1.4).clamp(0.0, 1.0);
+            let ny = (y as f32 + 0.5 - cy) / r.max(1.0);
+            let rim = (1.0 - rim_u).powi(2) * (20.0 - 12.0 * ny) * cov;
             let i = (((y as u32) * bw + x as u32) * 4) as usize;
             let inv = 1.0 - cov;
             // Premultiplied source (fill is opaque): out = c*cov + dst*inv.
-            canvas[i] = (fb as f32 * cov + canvas[i] as f32 * inv) as u8;
-            canvas[i + 1] = (fg as f32 * cov + canvas[i + 1] as f32 * inv) as u8;
-            canvas[i + 2] = (fr as f32 * cov + canvas[i + 2] as f32 * inv) as u8;
+            canvas[i] = (fb as f32 * cov + rim + canvas[i] as f32 * inv) as u8;
+            canvas[i + 1] = (fg as f32 * cov + rim + canvas[i + 1] as f32 * inv) as u8;
+            canvas[i + 2] = (fr as f32 * cov + rim + canvas[i + 2] as f32 * inv) as u8;
             canvas[i + 3] = ((cov + canvas[i + 3] as f32 / 255.0 * inv) * 255.0) as u8;
         }
     }
@@ -2982,7 +3030,7 @@ fn draw_workspace_disc_flat_2x(
                 if px_x < 0 || px_y < 0 || px_x >= bw as i32 || px_y >= bh as i32 {
                     continue;
                 }
-                let cc = cov[(gy as usize) * gm.width + gx as usize] as f32 / 255.0;
+                let cc = cov[(gy as usize) * gm.width + gx as usize] as f32 / 255.0 * op;
                 if cc <= 0.0 {
                     continue;
                 }
@@ -2991,7 +3039,8 @@ fn draw_workspace_disc_flat_2x(
                 canvas[i] = (glyph_rgb.2 as f32 * cc + canvas[i] as f32 * inv) as u8;
                 canvas[i + 1] = (glyph_rgb.1 as f32 * cc + canvas[i + 1] as f32 * inv) as u8;
                 canvas[i + 2] = (glyph_rgb.0 as f32 * cc + canvas[i + 2] as f32 * inv) as u8;
-                canvas[i + 3] = 255;
+                canvas[i + 3] =
+                    ((cc + canvas[i + 3] as f32 / 255.0 * inv) * 255.0) as u8;
             }
         }
         pen += gm.advance_width;
@@ -3402,6 +3451,12 @@ fn draw_workspace_disc(
     label: &str,
     op: f32,
 ) {
+    let pop = ws_pop();
+    if pop <= 0.004 || op <= 0.0 {
+        return;
+    }
+    let op = op * pop;
+    let cx = cx + (1.0 - pop) * WS_POP_TRAVEL;
     let (fr, fg, fb) = if active {
         WS_ACTIVE_FILL
     } else if occupied {
@@ -3799,6 +3854,28 @@ fn draw_state_into(
     }
 }
 
+/// QA-only stage dump (DYN_DUMP_DIR): writes the 1x stage canvas as a
+/// binary PPM, one file per presented frame. Lets motion be judged at the
+/// real 16 ms tick instead of a ~11 fps screenshot loop. Env-gated, so the
+/// shipping binary pays one `var_os` per frame and nothing else.
+fn dump_stage_frame(canvas: &[u8], w: u32, h: u32) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let Some(dir) = std::env::var_os("DYN_DUMP_DIR") else {
+        return;
+    };
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let path = std::path::Path::new(&dir).join(format!("f{n:04}.ppm"));
+    let mut out = Vec::with_capacity(15 + (w * h * 3) as usize);
+    out.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
+    for px in canvas.chunks_exact(4) {
+        out.push(px[2]);
+        out.push(px[1]);
+        out.push(px[0]);
+    }
+    let _ = std::fs::write(path, out);
+}
+
 fn draw_morph_frame(
     canvas: &mut [u8],
     w: u32,
@@ -3825,7 +3902,12 @@ fn draw_morph_frame(
 ) {
     let rgn = clip_rect(region, w, h);
     let wf = w as f32;
-    let (fw, fh, fr) = (frame.width, frame.height, frame.radius);
+    // Surface tension: while the capsule grows or shrinks the corner
+    // radius bulges a few tenths of a px and comes back exactly on the
+    // target at both ends — the shape behaves like a filled membrane
+    // instead of a rigid rect being scaled.
+    let tension = (std::f32::consts::PI * frame.raw_progress).sin();
+    let (fw, fh, fr) = (frame.width, frame.height, frame.radius + 3.5 * tension);
     // Capsule origin in stage coords: centred horizontally; the top
     // edge interpolates between the endpoints' panel origins (iter30
     // a3c: pill top 3 -> panel top 31 on expand, so the capsule grows
@@ -4317,6 +4399,16 @@ struct Island {
     // fresh wl_region on every frame (iter24).
     qh: QueueHandle<Self>,
     pointer_over: bool,
+    /// 0..1 workspace-disc reveal (see ws_pop): discs slide out of the
+    /// capsule while the pointer rests on the collapsed pill.
+    ws_pop: f32,
+    ws_pop_target: f32,
+    ws_pop_at: std::time::Instant,
+    /// 16 ms timer chain driving the disc reveal (frame callbacks are
+    /// only back-pressure here; every animation in this app is driven
+    /// by a calloop timer, see the morph chain).
+    ws_token: Option<calloop::RegistrationToken>,
+    ws_anim_wanted: bool,
     /// Last pointer position seen on a non-Leave event (stage coords).
     /// A Leave at (within 0.5 px of) this position means the pointer
     /// did not move — the Leave was caused by a region/state change
@@ -5433,10 +5525,18 @@ impl Island {
                 // cfg().anim_ms stays as a config key but no longer
                 // drives the morph.
                 let easing = morph::Easing::EaseOutQuad;
+                // Duration follows distance: a pill swelling into the
+                // power menu should not take as long as a 1008 px
+                // wallpaper panel unfolding. Logarithmic on area ratio,
+                // 150 ms floor / 250 ms ceiling — long transitions read
+                // as lag, uniform ones read as canned.
+                let area = |g: &morph::Geometry| (g.width * g.height).max(1.0);
+                let ratio = (area(&to_geom) / area(&from_geom)).max(1.0);
+                let ms = (150.0 + 18.0 * ratio.ln()).clamp(150.0, 250.0);
                 morph::Morph::new(
                     from_geom,
                     to_geom,
-                    Duration::from_millis(morph::MORPH_DURATION_MS as u64),
+                    Duration::from_millis(ms.round() as u64),
                     easing,
                 )
             }
@@ -5670,6 +5770,32 @@ impl Island {
         }
     }
 
+    /// Drive the workspace-disc reveal at ~60 Hz while it travels.
+    /// Frame callbacks only gate back-pressure in this app, so the
+    /// animation needs its own one-shot timer chain (same shape as the
+    /// morph chain): draw, re-arm while unsettled, drop when settled.
+    fn kick_ws_anim(&mut self) {
+        if self.ws_token.is_some() {
+            return;
+        }
+        let lh = self.loop_handle.clone();
+        match lh.insert_source(
+            Timer::from_duration(Duration::from_millis(16)),
+            |_, _, state: &mut Island| {
+                state.draw_if_ready();
+                if (state.ws_pop - state.ws_pop_target).abs() > 0.002 {
+                    TimeoutAction::ToDuration(Duration::from_millis(16))
+                } else {
+                    state.ws_token = None;
+                    TimeoutAction::Drop
+                }
+            },
+        ) {
+            Ok(tok) => self.ws_token = Some(tok),
+            Err(e) => eprintln!("dynamite-rust: ws reveal timer failed: {e:?}"),
+        }
+    }
+
     fn draw_if_ready(&mut self) {
         if self.layer.is_none() {
             return;
@@ -5810,6 +5936,42 @@ impl Island {
             .as_ref()
             .map(|m| m.frame_at(std::time::Instant::now()));
         let frame_running = morph_frame.map(|f| !f.done).unwrap_or(false);
+        // Workspace-disc reveal: only while the pointer rests on the
+        // collapsed pill / tray row, and never mid-morph (the morph
+        // frames draw the pill themselves).
+        // QA hook: DYN_WS_POP=1 pins the discs out (screenshot harness).
+        let pop_target = if std::env::var_os("DYN_WS_POP").is_some() {
+            eprintln!("dynamite-rust: QA ws_pop pinned (DYN_WS_POP)");
+            1.0
+        } else if self.pointer_over
+            && self.morph.is_none()
+            && matches!(self.state, IslandState::Collapsed | IslandState::TrayMenu)
+        {
+            1.0
+        } else {
+            0.0
+        };
+        self.ws_pop_target = pop_target;
+        if (self.ws_pop - pop_target).abs() > 0.002 {
+            self.ws_anim_wanted = true;
+            let now_pop = std::time::Instant::now();
+            let dt = now_pop
+                .duration_since(self.ws_pop_at)
+                .as_secs_f32()
+                .clamp(0.0, 0.1);
+            self.ws_pop_at = now_pop;
+            // Framerate-independent exponential approach: ~90 ms to
+            // settle, no overshoot, no timer needed.
+            let k = 1.0 - (-dt * 26.0).exp();
+            self.ws_pop += (pop_target - self.ws_pop) * k;
+            set_ws_pop(self.ws_pop);
+            self.redraw_wanted = true;
+        } else if self.ws_pop != pop_target {
+            self.ws_pop = pop_target;
+        }
+        // Keep the disc painters' view in sync on every frame (the
+        // static defaults to 1.0 so geometry tests measure the full pose).
+        set_ws_pop(self.ws_pop);
         // F-A step 4: damage only what this frame can change — the
         // union of the new content rect and the last committed one.
         // Untouched shm pages stay non-resident (Pss counts pages).
@@ -5913,6 +6075,20 @@ impl Island {
                     self.morph_scratch_to.resize(need_to, 0);
                 }
                 clear_rect(&mut self.morph_scratch_to, w, h, dmg);
+                // The specular sweep rides the morph clock: the glass lip
+                // catches one highlight per transition, and the settled
+                // pass disarms it (see design::set_sweep).
+                design::set_sweep(frame.raw_progress);
+                // Content rides the shell: the endpoint content is drawn
+                // at a scale that tracks the capsule's width, so a panel
+                // collapsing into the pill shrinks with the glass instead
+                // of being guillotined by it. This is the difference
+                // between "a window resizing" and "a material folding".
+                let mut frame = frame;
+                let from_w = self.morph_from_geom.width.max(1.0);
+                let ride = (frame.width / from_w).clamp(0.0, 1.0);
+                frame.outgoing_scale = frame.outgoing_scale.min(ride);
+                frame.incoming_scale = frame.incoming_scale.min(ride);
                 draw_morph_frame(
                     stage_1x,
                     w,
@@ -5943,6 +6119,7 @@ impl Island {
                         &mut self.morph_scratch_to,
                     );
                 }
+                design::set_sweep(f32::NAN);
                 draw(
                     stage_1x,
                     w,
@@ -5965,6 +6142,7 @@ impl Island {
             self.redraw_wanted = true;
             return;
         };
+        dump_stage_frame(&self.scale_scratch, w, h);
         upscale_canvas_2x_region(&self.scale_scratch, w, h, canvas, dmg);
         // r1d §22: a settled expanded panel repaints its CONTENT at 2x
         // over the upscaled capsule. The morph path keeps the region
@@ -6028,8 +6206,20 @@ impl Island {
         self.last_backdrop_factor = wallpaper_blur::backdrop_factor();
         self.buffer = Some(buffer);
         self.drawn_size = (w, h);
+        // The commit above clears redraw_wanted; re-arm it while the
+        // disc reveal is still travelling, otherwise the animation
+        // would freeze until the next unrelated redraw (clock tick).
+        if (self.ws_pop - self.ws_pop_target).abs() > 0.002 {
+            self.redraw_wanted = true;
+        }
         {
             static ONCE: std::sync::Once = std::sync::Once::new();
+        }
+        // Start the reveal timer chain here, where the `layer` borrow
+        // above has ended and &mut self is free again.
+        if self.ws_anim_wanted {
+            self.ws_anim_wanted = false;
+            self.kick_ws_anim();
         }
     }
 }
@@ -6289,6 +6479,7 @@ impl PointerHandler for Island {
                         event.position.1
                     );
                     self.pointer_over = true;
+                    self.redraw_wanted = true;
                     // Hover-open (config hover_open + hover_state):
                     // collapsed/lock pill expands to the hover menu.
                     if cfg().hover_open
@@ -6298,6 +6489,10 @@ impl PointerHandler for Island {
                         let target = cfg().hover_state;
                         self.request_state(target);
                     }
+                    // An idle surface has no frame callback outstanding,
+                    // so the disc reveal needs a draw started here (same
+                    // reason the other handlers call draw_if_ready()).
+                    self.draw_if_ready();
                 }
                 PointerEventKind::Leave { .. } => {
                     eprintln!(
@@ -6341,6 +6536,7 @@ impl PointerHandler for Island {
                         eprintln!("dynamite-rust: DBG leave -> spurious (inside region), ignored");
                     } else {
                         self.pointer_over = false;
+                        self.redraw_wanted = true;
                         self.wheel_accum = 0.0;
                         // Leave always collapses a menu state (decided:
                         // no distinction between hover-opened and
@@ -6357,6 +6553,7 @@ impl PointerHandler for Island {
                         {
                             self.request_state(IslandState::Collapsed);
                         }
+                        self.draw_if_ready();
                     }
                 }
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
@@ -7364,6 +7561,11 @@ fn main() {
         loop_handle: loop_handle.clone(),
         qh: qh.clone(),
         pointer_over: false,
+        ws_pop: 0.0,
+        ws_pop_target: 0.0,
+        ws_pop_at: std::time::Instant::now(),
+        ws_token: None,
+        ws_anim_wanted: false,
         last_pointer_pos: None,
         wheel_accum: 0.0,
         last_wheel_step: None,

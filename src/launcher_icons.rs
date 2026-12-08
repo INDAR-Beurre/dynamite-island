@@ -238,6 +238,10 @@ pub const ICON_ANTIGRAVITY: &[u8; ICON_BYTES] =
 pub const ICON_BTOP: &[u8; ICON_BYTES] =
     include_bytes!("icons/btop.rgba");
 
+/// Installed app (Ask) — ~/.local/opt/Ask/icons/ask-512.png, LANCZOS 24x24.
+pub const ICON_ASK: &[u8; ICON_BYTES] =
+    include_bytes!("icons/ask.rgba");
+
 /// Installed app (CMake) — /usr/share/icons/hicolor/128x128/apps/CMakeSetup.png.
 /// sha256 f02ee6c7c8ea2b97f414be176c10251d38e77dddbb194ce70808e26744cfbdd8 (opaque 280/576, saturated 260)
 pub const ICON_CMAKE: &[u8; ICON_BYTES] =
@@ -396,6 +400,7 @@ pub fn icon_bytes_for(name: &str) -> Option<&'static [u8; ICON_BYTES]> {
         "Files" => ICON_FILES,
         "GNU Image Manipulation Program" | "GIMP" => ICON_GIMP,
         "About Xfce" => ICON_ABOUT_XFCE,
+        "Ask" => ICON_ASK,
         "Antigravity" => ICON_ANTIGRAVITY,
         "CMake" => ICON_CMAKE,
         "DeckCraft" => ICON_DECKCRAFT,

@@ -163,6 +163,8 @@
 
 use fontdue::Font;
 
+use crate::design;
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -174,19 +176,28 @@ pub const ROW_COUNT: usize = 6;
 
 pub const C_PANEL: (u8, u8, u8) = (0, 0, 0);
 pub const C_PRIMARY: (u8, u8, u8) = (255, 255, 255);
+#[allow(dead_code)] // palette contract kept; design pass uses INK3
 pub const C_SECONDARY: (u8, u8, u8) = (154, 160, 166); // #9AA0A6
+#[allow(dead_code)] // palette contract kept; design pass uses SURF1
 pub const C_HIGHLIGHT: (u8, u8, u8) = (25, 26, 31); // #191A1F, selected row - r1d: reference selection is neutral dark, not navy
 pub const C_SCROLLBAR: (u8, u8, u8) = (64, 66, 70); // #404246, scroll thumb (iter39 a10)
 /// r1d: measured reference accent (121,161,245) — the 3 px bar on the
 /// selected row's left inner edge.
+#[allow(dead_code)] // palette contract kept; design pass uses ACCENT
 pub const C_ACCENT: (u8, u8, u8) = (121, 161, 245);
 /// r1d: 1 px search-row divider #1F2127 and the 2 px caret before an
 /// empty placeholder.
+#[allow(dead_code)] // palette contract kept; design pass drops the divider
 pub const C_DIVIDER: (u8, u8, u8) = (31, 33, 39);
 const CARET_W: f32 = 2.0;
 const CARET_H: f32 = 14.0;
+// Geometry contract kept (main.rs/tests may reference it); the design
+// pass draws a 2 px rule, see SEL_RULE_W.
+#[allow(dead_code)]
 const SEL_BAR_W: f32 = 3.0;
 const SEL_BAR_H: f32 = 24.0;
+/// Design pass: 2 px accent left rule on the selected row.
+const SEL_RULE_W: f32 = 2.0;
 /// QS search-box background — SUPERSEDED, kept for the record only.
 /// The video's search line is flat on black; this colour is never drawn.
 #[allow(dead_code)]
@@ -595,6 +606,13 @@ fn fill_rounded_rect(
     }
 }
 
+/// Hairline ink from the design ramp: INK4 at 55% reads as a 1 px
+/// edge on SURF1/SURF2 without inventing a new colour token.
+fn hairline_ink() -> (u8, u8, u8) {
+    let c = design::Style::new(1.0, design::INK4).alpha(0.55).color;
+    (c[0], c[1], c[2])
+}
+
 /// Stroke a rounded-rect outline: outer SDF minus inner SDF, `t` px thick.
 fn stroke_rounded_rect(
     canvas: &mut [u8],
@@ -986,6 +1004,57 @@ fn draw_magnifier(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, rgb: (u8,
     );
 }
 
+/// "↵" hint chip on the selected row (design pass). Quicksand has no
+/// U+21B5 glyph, so the return mark is drawn procedurally: top bar,
+/// down-stroke, solid arrowhead. The chip is right-aligned inside the
+/// highlight band and is skipped entirely when the row text would not
+/// leave free space to its left — text is never clipped for the chip.
+fn draw_enter_hint(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    band: Rect,
+    text_w: f32,
+    s: f32,
+) {
+    let cw = 18.0;
+    let ch = 16.0;
+    let right = ROW_X + ROW_W - 10.0;
+    let left = right - cw;
+    if TEXT_X + text_w + 10.0 > left {
+        return;
+    }
+    let cy = band.cy();
+    design::fill_rr(
+        canvas, w, h,
+        left * s, (cy - ch / 2.0) * s, cw * s, ch * s,
+        5.0 * s, design::SURF2,
+    );
+    let ink = (design::INK2[0], design::INK2[1], design::INK2[2]);
+    let gx = left + cw / 2.0;
+    let t = 1.4 * s;
+    // ↵: horizontal top bar running right -> left, corner down, arrow.
+    stroke_segment(
+        canvas, w, h,
+        ((gx + 3.5) * s, (cy - 3.5) * s),
+        ((gx - 2.5) * s, (cy - 3.5) * s),
+        t, ink,
+    );
+    stroke_segment(
+        canvas, w, h,
+        ((gx - 2.5) * s, (cy - 3.5) * s),
+        ((gx - 2.5) * s, (cy + 1.5) * s),
+        t, ink,
+    );
+    fill_triangle(
+        canvas, w, h,
+        ((gx - 4.6) * s, (cy + 1.2) * s),
+        ((gx - 0.4) * s, (cy + 1.2) * s),
+        ((gx - 2.5) * s, (cy + 4.2) * s),
+        ink,
+    );
+}
+
 /// Gauge (auto-cpufreq): 270° arc with the gap at the bottom, needle
 /// pointing up-right, centre dot.
 fn draw_gauge(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, rgb: (u8, u8, u8)) {
@@ -1072,6 +1141,18 @@ fn draw_app_icon(
     cx: f32,
     cy: f32,
 ) {
+    // Design pass: a 1 px hairline tile ring around the 24 px icon
+    // footprint. The icon keeps its size and centre; the ring only
+    // frames it (drawn under the blit/glyph).
+    stroke_rounded_rect(
+        canvas,
+        w,
+        h,
+        Rect::new(cx - 13.0, cy - 13.0, 26.0, 26.0),
+        7.0,
+        1.0,
+        hairline_ink(),
+    );
     // Real icon first — see launcher_icons.rs for sources/digests.
     if let Some(rgba) = crate::launcher_icons::icon_bytes_for(app.name) {
         crate::launcher_icons::blit_icon(
@@ -1123,6 +1204,11 @@ pub fn draw_launcher_panel_with_data(
     bg_origin: (f32, f32),
 ) {
     debug_assert_eq!((w, h), (PANEL_W, PANEL_H));
+    // Design tokens are expressed in logical px. The launcher is drawn at
+    // 1x (asserted above, main.rs never requests a 2x redraw for it), so
+    // s == 1.0; the design-pass geometry still multiplies by it so the
+    // intent is explicit at each call site.
+    let s = w as f32 / PANEL_W as f32;
     // Iter86: the row layout follows the DRAWN row count, so a
     // filtered list stretches to fill the row block (see
     // `launcher_layout_for_count`). Computed up front so the empty
@@ -1193,10 +1279,22 @@ pub fn draw_launcher_panel_with_data(
         }
     }
 
-    // --- Search line: FLAT on black (critic-launcher defect 2). No grey
-    // box, no caret (defect 6). Magnifier + placeholder, or the query
-    // as plain white text when one is set. ---
-    draw_magnifier(canvas, w, h, l.magnifier_centre.0, l.magnifier_centre.1, C_SECONDARY);
+    // --- Search field: a recessed SURF1 capsule with a 1 px hairline
+    // (design pass). The rect is unchanged (SEARCH_Y/SEARCH_H/ROW_X/
+    // ROW_W); the magnifier is INK3 and the placeholder INK3, the query
+    // INK — no box ever covered the video's flat line, this is the
+    // command-palette treatment the design system asks for. ---
+    let sf = l.search_line;
+    design::fill_rr(canvas, w, h, sf.x * s, sf.y * s, sf.w * s, sf.h * s, ROW_R * s, design::SURF1);
+    stroke_rounded_rect(canvas, w, h, sf, ROW_R, 1.0, hairline_ink());
+    draw_magnifier(
+        canvas,
+        w,
+        h,
+        l.magnifier_centre.0,
+        l.magnifier_centre.1,
+        (design::INK3[0], design::INK3[1], design::INK3[2]),
+    );
     if data.query.trim().is_empty() {
         // r1d: 2 px caret before the empty placeholder (the iter-launcher
         // "no caret" note referred to the grey field box, which stays gone).
@@ -1208,35 +1306,40 @@ pub fn draw_launcher_panel_with_data(
             0.5,
             C_PRIMARY,
         );
-        draw_text(
-            canvas, w, h, font, "Search...", 13.0,
-            SEARCH_TEXT_X, SEARCH_TEXT_TOP, C_SECONDARY, false,
+        design::text(
+            canvas, w, h, font, "Search...",
+            SEARCH_TEXT_X * s, SEARCH_TEXT_TOP * s,
+            design::Style::new(13.0 * s, design::INK3),
         );
     } else {
         let q = truncate_to_width(font, data.query.trim(), 13.0, TEXT_MAX_W);
-        draw_text(
-            canvas, w, h, font, &q, 13.0,
-            SEARCH_TEXT_X, SEARCH_TEXT_TOP, C_PRIMARY, false,
+        design::text(
+            canvas, w, h, font, &q,
+            SEARCH_TEXT_X * s, SEARCH_TEXT_TOP * s,
+            design::Style::new(13.0 * s, design::INK),
         );
     }
-    // r1d: 1 px divider on the search row's bottom edge.
-    fill_rounded_rect(
-        canvas,
-        w,
-        h,
-        Rect::new(ROW_X, SEARCH_Y + SEARCH_H, ROW_W, 1.0),
-        0.0,
-        C_DIVIDER,
-    );
 
     // --- App rows: sorted, drawn window of at most 6 (the full
     // filtered list scrolls via live_move_selection / wheel — iter86);
     // first/selected row highlighted. When fewer than 6 match, the
     // rows are stretched (layout above), so no void sits at the bottom.
+    // Design pass: the selected row is a SURF1 card with a 2 px ACCENT
+    // left rule; name T_SUB/INK, description T_MICRO/INK3.
+    let name_style = design::Style::new(design::T_SUB, design::INK);
+    let comment_style = design::Style::new(design::T_MICRO, design::INK3);
+
+    // Bottom hairline (design pass): closes the palette above the edge.
+    design::rule(
+        canvas, w, h,
+        ROW_X * s, (PANEL_H as f32 - 6.0) * s, ROW_W * s, 0.06,
+    );
+
     if rows.is_empty() {
-        draw_text_centered(
-            canvas, w, h, font, "No matching apps", 12.0,
-            PANEL_W as f32 / 2.0, EMPTY_MSG_TOP, C_SECONDARY, false,
+        design::text_c(
+            canvas, w, h, font, "No matching apps",
+            (PANEL_W as f32 / 2.0) * s, EMPTY_MSG_TOP * s,
+            design::Style::new(12.0 * s, design::INK3),
         );
         return;
     }
@@ -1246,37 +1349,48 @@ pub fn draw_launcher_panel_with_data(
         // Selected row: `selected` indexes the FULL filtered list;
         // the drawn window starts at `offset`, so the visible slot
         // of the selected row is `selected - offset`.
-        if i + data.offset == data.selected {
+        let selected = i + data.offset == data.selected;
+        let name = truncate_to_width(font, app.name, design::T_SUB, TEXT_MAX_W);
+        let comment = if app.comment.is_empty() {
+            String::new()
+        } else {
+            truncate_to_width(font, app.comment, design::T_MICRO, TEXT_MAX_W)
+        };
+        if selected {
             let clip = selection_highlight_rect(rect);
-            fill_rounded_rect(canvas, w, h, clip, ROW_R, C_HIGHLIGHT);
-            // r1d: 3 px accent bar on the highlight's left inner edge.
-            fill_rounded_rect(
-                canvas,
-                w,
-                h,
-                Rect::new(
-                    clip.x + 2.0,
-                    clip.y + (clip.h - SEL_BAR_H) / 2.0,
-                    SEL_BAR_W,
-                    SEL_BAR_H,
-                ),
-                1.5,
-                C_ACCENT,
+            design::fill_rr(
+                canvas, w, h,
+                clip.x * s, clip.y * s, clip.w * s, clip.h * s,
+                ROW_R * s, design::SURF1,
             );
+            // Design pass: 2 px ACCENT rule on the row's left edge,
+            // inset from the rounded corners.
+            design::fill_rr(
+                canvas, w, h,
+                clip.x * s,
+                (clip.y + (clip.h - SEL_BAR_H) / 2.0) * s,
+                SEL_RULE_W * s,
+                SEL_BAR_H * s,
+                (SEL_RULE_W / 2.0) * s,
+                design::ACCENT,
+            );
+            // "↵" hint chip, only when the row text leaves free space
+            // to its right (never clipped).
+            let text_w = design::width(font, &name, name_style)
+                .max(design::width(font, &comment, comment_style));
+            draw_enter_hint(canvas, w, h, clip, text_w, s);
         }
         draw_app_icon(canvas, w, h, font, icon_font, app, slot.cx(), slot.cy());
-        // Name (13 px bold) + comment (10 px secondary), truncated so
-        // neither ever runs past the panel's right padding.
-        let name = truncate_to_width(font, app.name, 13.0, TEXT_MAX_W);
-        draw_text(
-            canvas, w, h, font, &name, 13.0,
-            TEXT_X, rect.y + l.name_top_off, C_PRIMARY, false,
+        design::text(
+            canvas, w, h, font, &name,
+            TEXT_X * s, (rect.y + l.name_top_off) * s,
+            design::Style::new(design::T_SUB * s, design::INK),
         );
-        if !app.comment.is_empty() {
-            let comment = truncate_to_width(font, app.comment, 10.0, TEXT_MAX_W);
-            draw_text(
-                canvas, w, h, font, &comment, 10.0,
-                TEXT_X, rect.y + l.comment_top_off, C_SECONDARY, false,
+        if !comment.is_empty() {
+            design::text(
+                canvas, w, h, font, &comment,
+                TEXT_X * s, (rect.y + l.comment_top_off) * s,
+                design::Style::new(design::T_MICRO * s, design::INK3),
             );
         }
     }

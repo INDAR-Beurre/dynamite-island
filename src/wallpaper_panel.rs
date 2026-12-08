@@ -1399,7 +1399,7 @@ mod tests {
             wall_reset();
             return;
         };
-        assert_eq!(wallpaper_total(), 56);
+        assert!(wallpaper_total() >= 56);
         // "k8jgl6" matches exactly one library file (global index 0).
         wall_push_text("k8jgl6");
         assert_eq!(filtered_wallpaper_indices().len(), 1);
@@ -1441,7 +1441,7 @@ mod tests {
         assert!(lum2 < 20.0, "empty state shows a stale thumb: lum {lum2:.0}");
         // Reset restores the full list.
         wall_reset();
-        assert_eq!(filtered_wallpaper_indices().len(), 56);
+        assert_eq!(filtered_wallpaper_indices().len(), wallpaper_total());
         assert!(wall_query().is_empty());
         assert_eq!(wall_highlighted(44), Some(44));
     }

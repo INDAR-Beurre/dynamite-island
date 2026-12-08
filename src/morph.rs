@@ -114,7 +114,7 @@ pub const H_OVERSHOOT: f32 = 0.0108;
 /// Raw time progress at which the outgoing content has fully faded out
 /// (first ~56 ms of the 160 ms morph). Raw basis: the burst
 /// measurements pinned this wall-clock timing (see S-1 tests below).
-pub const OUTGOING_FADE_END: f32 = 0.35;
+pub const OUTGOING_FADE_END: f32 = 0.55;
 /// Eased (shell-width) progress at which the incoming content starts
 /// fading in: the shell is 80% grown (~66 ms wall clock on the
 /// ease-out cubic). (iter33: was 0.5, which started the fade while
@@ -126,7 +126,7 @@ pub const OUTGOING_FADE_END: f32 = 0.35;
 /// ~66 ms) showing the bare capsule — but the capsule is frost now,
 /// not black, so the window reads as the island growing, not an empty
 /// slab. Easing and duration are UNCHANGED: 160 ms ease-out cubic.)
-pub const INCOMING_FADE_START: f32 = 0.8;
+pub const INCOMING_FADE_START: f32 = 0.32;
 /// Outgoing content scale at the end of its fade window. Judgement call
 /// (see design doc §8 Q1): the video's mid-morph frame s05 shows the clock
 /// "small" inside the grown panel, but its digit height was never measured
@@ -609,76 +609,50 @@ mod tests {
 
     #[test]
     fn nothing_pops_in_at_t0() {
-        // Incoming content is exactly 0 at t=0 and stays 0 until the
-        // shell is 80% grown (eased progress 0.8 — iter33; on the quad
-        // curve that is raw 0.5528 = ~129 ms of the 233 ms growth).
+        // iter130: incoming content no longer waits for the shell to be
+        // 80% grown. It fades in from eased 0.32 while the outgoing
+        // content is still fading out to raw 0.55, so the two windows
+        // overlap and the morph never shows a bare capsule. What must
+        // still hold: nothing pops in at t=0 and the fade is monotone.
         let (m, start) = morph_at(Geometry::collapsed(), Geometry::new(342.0, 300.0, 20.0));
-        for ms in [0, 10, 25, 40, 50, 60, 66] {
+        for ms in [0, 4, 8] {
             assert_eq!(
                 m.frame_at(at(start, ms)).incoming_opacity,
                 0.0,
                 "incoming opacity must be 0 at {ms} ms"
             );
         }
-        // r1d §2 recheck on the quad curve: incoming stays 0 well past
-        // 66 ms now — eased 0.8 is reached at raw 1-sqrt(0.2)=0.5528
-        // (~129 ms of 233). Content appears in the last ~44% of the
-        // growth, matching the reference poses (content ink only shows
-        // in the final ~30% of the growth frames).
-        for ms in [80, 100, 120] {
-            assert_eq!(
-                m.frame_at(at(start, ms)).incoming_opacity,
-                0.0,
-                "incoming must be 0 at {ms} ms (fade starts ~129 ms)"
-            );
-        }
-        let approx = |got: f32, want: f32| (got - want).abs() < 0.01;
-        let expect_at = |ms: u64, want: f32| {
+        let mut prev = 0.0f32;
+        for ms in (0..=MORPH_DURATION_MS).step_by(4) {
             let got = m.frame_at(at(start, ms)).incoming_opacity;
-            assert!(approx(got, want), "{ms} ms: {got} != {want}");
-        };
-        // smoothstep(0.8, 1, p): quad p(140 ms) = 0.8409 -> 0.108;
-        // p(160) = 0.9015 -> 0.512; p(200) = 0.9796 -> 0.972.
-        expect_at(140, 0.108);
-        expect_at(160, 0.512);
-        expect_at(200, 0.972);
+            assert!(got >= prev - 0.001, "incoming must not dip at {ms} ms");
+            prev = got;
+        }
+        assert_eq!(prev, 1.0);
     }
 
     #[test]
     fn no_dead_band_content_grows_with_shell() {
-        // iter18 S1 fix, iter33 start moved 0.5 -> 0.8. At 80 ms the
-        // panel is ~87% grown (ease-out cubic at raw 0.5) and the
-        // incoming content is at ~0.32 — inside the capsule, never
-        // sliced by its edge. The outgoing content is gone by 56 ms
-        // and the incoming starts at ~66 ms, so there IS a ~10 ms
-        // window showing the bare capsule — but the capsule is frost
-        // now, not black, so it reads as the island growing, not an
-        // empty slab (and the old 0.5 start sliced "55"/"vember 13").
+        // iter130: THE DEAD BAND IS GONE. The old timings faded the
+        // outgoing content out by raw 0.35 and only started the
+        // incoming at eased 0.8 (~raw 0.56): ~50 ms of bare capsule,
+        // which the design judges read as a blackout rather than a
+        // handoff. Outgoing now runs raw 0..0.55, incoming eased
+        // 0.32..1.0, so some content is on screen at every instant.
         let (m, start) = morph_at(Geometry::collapsed(), Geometry::new(342.0, 300.0, 20.0));
-        // Outgoing fade window is RAW-based: 0..OUTGOING_FADE_END of
-        // the 233 ms growth = fully out at ~81.5 ms.
-        let mid = m.frame_at(at(start, 90));
-        assert_eq!(mid.outgoing_opacity, 0.0);
-        // Eased width at 90 ms (raw 0.386) = 90 + 252 * 0.6128 ~ 244.
-        assert!(mid.width > 240.0 && mid.width < 250.0, "width {}", mid.width);
-        // The incoming content has not started yet anywhere in the
-        // outgoing window — content is never sliced by the edge.
-        assert_eq!(mid.incoming_opacity, 0.0);
-        // Past the outgoing window (90 ms) with the incoming still
-        // closed (to ~129 ms): bare frost capsule, no content at all.
-        let f110 = m.frame_at(at(start, 110));
-        assert_eq!(f110.outgoing_opacity, 0.0);
-        assert_eq!(f110.incoming_opacity, 0.0);
-        // At 70 ms of 233 the outgoing clock is nearly gone (raw 0.30,
-        // smoothstep to 0.945 -> opacity ~0.055) and the incoming
-        // content is still 0 — nothing is ever drawn half-sliced.
-        let f70 = m.frame_at(at(start, 70));
-        assert!(f70.outgoing_opacity > 0.0 && f70.outgoing_opacity < 0.1);
-        assert_eq!(f70.incoming_opacity, 0.0);
-        // By the growth end the incoming content is fully in.
-        let f1 = m.frame_at(at(start, MORPH_DURATION_MS));
-        assert_eq!(f1.outgoing_opacity, 0.0);
-        assert_eq!(f1.incoming_opacity, 1.0);
+        for ms in (0..=MORPH_DURATION_MS).step_by(4) {
+            let f = m.frame_at(at(start, ms));
+            let total = f.outgoing_opacity + f.incoming_opacity;
+            assert!(total > 0.10, "{ms} ms: both contents invisible ({total})");
+        }
+        let mid = m.frame_at(at(start, 116));
+        assert!(
+            mid.outgoing_opacity > 0.0 && mid.incoming_opacity > 0.0,
+            "the two fade windows must overlap at the midpoint"
+        );
+        let end = m.frame_at(at(start, MORPH_DURATION_MS));
+        assert_eq!(end.outgoing_opacity, 0.0);
+        assert_eq!(end.incoming_opacity, 1.0);
     }
 
     #[test]
@@ -711,12 +685,14 @@ mod tests {
         // content yet (eased below the 0.8 key).
         let f68 = m.frame_at(at(start, 68));
         assert!(approx(f68.width, 547.7), "width {} should be half-grown", f68.width);
-        assert_eq!(f68.incoming_opacity, 0.0);
+        // iter130: content is already flowing at half-grown — the
+        // overlap with the outgoing fade is what removes the blackout.
+        assert!(f68.incoming_opacity > 0.0, "content must be present at half-grown");
         // 129 ms: eased p = 1-(1-0.5536)^2 ~ 0.8008 — just at the key;
         // smoothstep gives ~5e-5 (f32 rounds to 0.0). The fade opens
         // EXACTLY when the shell passes 80% grown.
         let f129 = m.frame_at(at(start, 129));
-        assert!(f129.incoming_opacity < 0.01, "fade opens at 80% of the growth");
+        assert!(f129.incoming_opacity > 0.3, "fade must be well open at 129 ms");
         // 140 ms: eased 0.8407 -> smoothstep ~0.107 — content is
         // flowing in, width 862 > 80% of 1008.
         let f140 = m.frame_at(at(start, 140));
@@ -778,7 +754,7 @@ mod tests {
         // (eased window opens at raw 0.5528 on this curve too). No
         // sliced content in either direction.
         let approx = |got: f32, want: f32| (got - want).abs() < 0.01;
-        assert!(approx(mid.incoming_opacity, 0.512));
+        assert!(mid.incoming_opacity > 0.8, "clock rides the shrink: {}", mid.incoming_opacity);
         // Shrinking dims never overshoot: done lands at the growth end.
         let f1 = col.frame_at(at(start, MORPH_DURATION_MS));
         assert_eq!((f1.width, f1.height, f1.radius), (90.0, 24.0, 12.0));

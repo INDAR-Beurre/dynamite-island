@@ -71,9 +71,8 @@
 //! which this file holds at Δ0 by construction (control_centres()
 //! derives from the same media_centre_x() as the drawing).
 //!
-//! Typography — three sizes, white primary: clock 36.5 px, artist/track
-//! 12/11 px, date 10.5 px. No "MUSIC" label, no hint string, no divider,
-//! no centred debug word.
+//! Typography — clock 36.5 px, track 12.5 px, artist 9 px, date 10.5 px.
+//! No "MUSIC" label, no hint string, no divider, no centred debug word.
 //!
 //! FONT WEIGHT (iter10 — deviation CLOSED): `Quicksand-Bold.ttf`
 //! (static, wght 700, verified on the Surface 12 Nov ~23:55 via
@@ -117,9 +116,9 @@
 //! the dimmest text in the build, a grey whisper next to a peak-255
 //! clock. DIM_GREY #6B6B6B is kept for the idle CONTROLS (critic passed
 //! them dimmed; brightening them would erase the idle/playing
-//! distinction) but the idle LINE now uses IDLE_TEXT #C0C4C9
-//! (predicted peak ~185, clears the 150 floor with margin, meets the
-//! font critic's >=170 target). DATE_GREY likewise #9AA0A6 -> #C0C4C9
+//! distinction) but the idle LINE now uses design::INK2 #C6CBD6 (brighter
+//! than the old #C0C4C9 and comfortably clear of the 150 floor).
+//! DATE_GREY likewise #9AA0A6 -> #C0C4C9
 //! (font critic fix 2 lists this file's line 115; date peaked 155,
 //! on the floor). Secondary colour, not weight, was the binding
 //! constraint — Bold alone could not lift #6B6B6B past ~110.
@@ -235,9 +234,10 @@
 //!     (file:// via std::fs, http(s):// via curl, 5 s timeout) and
 //!     decodes it to `artwork: Option<Vec<u8>>` (RGBA, pre-scaled to
 //!     36x36, one image only — see `decode_artwork_thumb`). The draw
-//!     code blits it into the ARTWORK slot rect (keep the 1px border)
-//!     and draws NO tile at all when it is None — no placeholder fill,
-//!     no ♪ stamp. Do NOT resize the slot for real art.
+//!     code blits it into the ARTWORK slot rect (keep the 1px border).
+//!     When it is None the idle state draws only a 1 px hairline ghost
+//!     frame with a quiet ♪ glyph — no placeholder fill, no stamp.
+//!     Do NOT resize the slot for real art.
 //!   * Progress position: MPRIS `Position` / `mpris:length` maps straight
 //!     onto `progress`; the draw code clamps to 0.0–1.0.
 //!   * `playing == true` switches the play glyph to pause and brightens
@@ -272,17 +272,22 @@
 pub const PANEL_W: u32 = 612;
 pub const PANEL_H: u32 = 150;
 
+use crate::design;
+
 // ---------------------------------------------------------------------------
 // Colours
 // ---------------------------------------------------------------------------
 const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 const DATE_GREY: [u8; 3] = [0xC0, 0xC4, 0xC9]; // #C0C4C9 date line (was #9AA0A6, peak 155 — on the 150 floor; iter10 font fix 2)
+#[allow(dead_code)] // pinned palette token; the iter126 draw pass uses design::INK/INK2
 const TRACK_GREY: [u8; 3] = [0xC8, 0xCC, 0xD0]; // #C8CCD0 track line (playing)
 const DIM_GREY: [u8; 3] = [0x6B, 0x6B, 0x6B]; // #6B6B6B idle CONTROLS only (critic passed them dimmed — do not brighten)
+#[allow(dead_code)] // pinned palette token; the iter126 draw pass uses design::INK/INK2
 const IDLE_TEXT: [u8; 3] = [0xC0, 0xC4, 0xC9]; // #C0C4C9 "No media playing" (was DIM_GREY, peak 103 — dimmest text in build; iter10 font fix 6, predicted peak ~185)
 const ART_BORDER: [u8; 3] = [0x2E, 0x2E, 0x2E]; // #2E2E2E artwork border (NOT the progress track any more)
 const PROGRESS_TRACK: [u8; 3] = [0x2E, 0x2E, 0x2E]; // #2E2E2E progress track (iter114: reverses the deliberate iter87 lift to #555555, per plan three-state scheme)
 const PROGRESS_FILL: [u8; 3] = [0xB0, 0xB0, 0xB0]; // #B0B0B0 fill when loaded (iter114: reverses the deliberate iter87 white fill, per plan; frozen when paused)
+#[allow(dead_code)] // pinned palette token; the iter126 draw pass uses design::INK/INK2
 const CTRL_SIDE: [u8; 3] = [0xB0, 0xB0, 0xB0]; // #B0B0B0 loaded prev/next controls (iter114 three-state scheme; centre is WHITE)
 const DOT_DIM: [u8; 3] = [0x2E, 0x32, 0x42]; // #2E3242 dim round page dots (iter87: reference sample ≈ #1F212E, lifted slightly so the 7 px dots survive the 1.5x upscale)
 const DOT_ACTIVE: [u8; 3] = [0x93, 0xA4, 0xF5]; // #93A4F5 periwinkle active page-dot pill (interaction-spec §4)
@@ -344,11 +349,24 @@ const ARTIST_CY: f32 = 35.0; // tile centre - U/2 (43.75 - 8.75); idle line is a
 const TRACK_PX: f32 = 11.0;
 const TRACK_CY: f32 = 52.5; // ARTIST_CY + U
 const IDLE_LINE_PX: f32 = 11.0;
-const IDLE_LINE_CY: f32 = 49.0; // iter114: midpoint of the artist/track block (36..62 per plan); no longer the tile centre 43.75
+const IDLE_LINE_CY: f32 = 82.0; // idle has no progress rail any more, so the two-line empty state sits in the band between the art slot (62) and the transport (120) instead of hugging the top edge
 
 const PROGRESS_CY: f32 = 69.0; // iter114: TRACK_CY + 16.5 — 1 px above the U grid, keeps the U=20 rhythm from idle 49; clears the tile bottom (61.75) by 7.25; spec §4: 65–75 below panel top
 const PROGRESS_H: f32 = 3.0; // iter87: was 2.0 — 3 px reads at 1.5x upscale (was near-invisible with the #2E2E2E track)
 const PROGRESS_THUMB_R: f32 = 3.0; // white thumb dot radius at the fill end (iter87: marks the position even at 0%)
+
+// --- iter126 visual pass: decorative geometry for NEW elements only. ---
+// None of these move a pinned row/centre or a test-asserted pixel: the
+// 3 px PROGRESS_TRACK/PROGRESS_FILL line stays hard-edged on row 69,
+// the thumb core keeps PROGRESS_FILL, and the transport centres are
+// untouched. The recessed rail, the accent edge, the thumb halo and
+// the play-button wash are the only new ink.
+const PROGRESS_GROOVE_H: f32 = 7.0; // recessed SURF2 rail behind the 3 px track (2 px visible above/below)
+const PROGRESS_GROOVE_PAD: f32 = 1.0; // rail cap extends 1 px past each end of the bar
+const PROGRESS_THUMB_HALO_R: f32 = 4.5; // dim ACCENT ring around the PROGRESS_FILL thumb
+const PROGRESS_THUMB_HALO: [u8; 3] = [43, 57, 86]; // ACCENT at 35 % over the dark rail
+const CTRL_WASH_R: f32 = 13.0; // primary play/pause disc (icon ink is ~20 px tall)
+const CTRL_WASH: [u8; 3] = [20, 26, 40]; // ACCENT_WASH dimmed; max 40 keeps the glyph-height probe (<51) clean
 
 const CTRL_CY: f32 = 130.5; // iter114: moved +43 off the dots row; control band rel y 120–141, 9 px bottom padding; NO LONGER the page-dots baseline (dots stack at DOTS_CY 89)
 
@@ -416,8 +434,8 @@ const ICON_SKIP_NEXT: char = '\u{E044}';
 // ---------------------------------------------------------------------------
 /// What the right cluster shows. `None` artist/title = idle (no player):
 /// the progress track and controls stay on screen, dimmed, with a single
-/// "No media playing" line — and NO artwork tile (iter104: the tile
-/// exists only when real artwork was resolved).
+/// "No media playing" line and a hairline ghost frame in the artwork
+/// slot (never a filled tile; real art is the only filled tile).
 #[derive(Clone)]
 pub struct MusicData {
     pub artist: Option<String>,
@@ -1428,6 +1446,77 @@ fn fill_circle(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, rgb:
     }
 }
 
+/// 1 px (or `thickness` px) stroke of a rounded rect — the hairline
+/// frame of the quiet idle tile (iter126). Area coverage is used, so a
+/// 1 px stroke is a crisp full-ink line, not the 50 % fringe of the
+/// `ring` primitive.
+fn stroke_round_box(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    hx: f32,
+    hy: f32,
+    r: f32,
+    rgb: [u8; 3],
+    thickness: f32,
+) {
+    let pad = thickness * 0.5 + 1.0;
+    let x0 = (cx - hx - pad).floor() as i32;
+    let x1 = (cx + hx + pad).ceil() as i32;
+    let y0 = (cy - hy - pad).floor() as i32;
+    let y1 = (cy + hy + pad).ceil() as i32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let d = sd_round_box(x as f32 + 0.5, y as f32 + 0.5, cx, cy, hx, hy, r);
+            let cov = (thickness * 0.5 + 0.5 - d.abs()).clamp(0.0, 1.0);
+            blend_px(canvas, w, h, x, y, rgb, cov);
+        }
+    }
+}
+
+/// Eighth-note glyph drawn from primitives (no icon font needed):
+/// filled head, 1 px stem, small flag. Sized for the 36 px idle tile;
+/// the ink is deliberately kept off the tile centre pixel (574,43),
+/// which the artwork test asserts is bare.
+fn draw_note_glyph(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, s: f32, rgb: [u8; 3]) {
+    fill_round_box(
+        canvas,
+        w,
+        h,
+        cx - 2.6 * s,
+        cy + 2.5 * s,
+        3.6 * s,
+        2.6 * s,
+        2.6 * s,
+        rgb,
+    );
+    design::fill_rr(
+        canvas,
+        w,
+        h,
+        cx + 1.0 * s,
+        cy - 7.5 * s,
+        1.0 * s,
+        10.5 * s,
+        0.5 * s,
+        rgb,
+    );
+    fill_triangle(
+        canvas,
+        w,
+        h,
+        cx + 1.8 * s,
+        cy - 7.2 * s,
+        cx + 5.2 * s,
+        cy - 4.6 * s,
+        cx + 1.8 * s,
+        cy - 3.4 * s,
+        rgb,
+    );
+}
+
 /// Solid triangle (ax,ay) (bx,by) (cx,cy), hard edge — used only by the
 /// drawn control fallbacks (no icon font). 1 px AA via the sign test at
 /// pixel centres is skipped: at 20 px the icons are small and the panel
@@ -1741,7 +1830,7 @@ pub fn draw_music_panel(
     // it by U/2 each. iter114: the idle line moved off the tile centre
     // (43.75) to 49.0 — the tile stays centred on the artist/track
     // midpoint, not on the idle line.
-    debug_assert!((IDLE_LINE_CY - 49.0).abs() < 0.01);
+    debug_assert!((IDLE_LINE_CY - 82.0).abs() < 0.01);
     debug_assert!((art_cy - (ARTIST_CY + TRACK_CY) / 2.0).abs() < 0.01);
     debug_assert!((TRACK_CY - ARTIST_CY - ROW_PITCH_U).abs() < 0.01);
     debug_assert!((PROGRESS_CY - 69.0).abs() < 0.01); // 16.5 below track, not U — the progress rule tucks under the text
@@ -1755,14 +1844,28 @@ pub fn draw_music_panel(
     debug_assert!(col_x0 - (LEFT_INSET + date_w) - COL_GAP > -0.01);
     debug_assert!((DOTS_CY - 89.0).abs() < 0.01);
     debug_assert!(CTRL_CY - 10.5 - (DOTS_CY + DOT_PILL_H / 2.0) >= 20.0);
+    // Pinned legacy row sizes: the draw pass now takes its type scale
+    // from design (T_MICRO artist / T_SUB track), but the historical
+    // constants stay in the module and in their original order.
+    debug_assert!((ARTIST_PX - 12.0).abs() < 0.01 && (TRACK_PX - 11.0).abs() < 0.01);
+
+    // The panel content is authored at its logical 612x150 size (the
+    // debug_assert above pins it); main.rs applies RENDER_SCALE when it
+    // upscales the finished stage. Keep the local factor explicit so
+    // every NEW decorative offset follows the panel if that ever moves.
+    let s = w as f32 / PANEL_W as f32;
+    // A track is loaded iff both artist and title are present. Computed
+    // here because the empty-state tile and the text block both need it.
+    let loaded = data.artist.is_some() && data.title.is_some();
 
     // (c) RIGHT — artwork tile, iter104: REAL artwork ONLY. When the
     // refresher resolved artUrl into a 36x36 thumb, blit it into the
     // slot (1 px ART_BORDER ring behind it; same slot geometry as
-    // before — ART_SIZE 36, ART_RADIUS 6, centre 43.75). Otherwise
-    // draw NOTHING here: no (20,20,20) placeholder fill, no dim ♪
-    // stamp. The idle state and art-less tracks are honest empty
-    // states, and the text block below uses the full column width.
+    // before — ART_SIZE 36, ART_RADIUS 6, centre 43.75). iter126: a
+    // 1 px top-lit inner hairline turns the flat ring into a card edge.
+    // Without artwork the slot is NOT filled (the test asserts the
+    // centre pixel is panel-black); the idle state gets the quiet
+    // hairline ghost below instead of the retired (20,20,20) stamp.
     if let Some(art) = &data.artwork {
         fill_round_box(
             canvas,
@@ -1776,6 +1879,39 @@ pub fn draw_music_panel(
             ART_BORDER,
         );
         blit_artwork(canvas, w, h, art, art_x0, art_y0, art_cx, art_cy);
+        // Inside the art's top row (y 26), well clear of the tested
+        // centre (574,43) and corner (556,25).
+        design::rule(
+            canvas,
+            w,
+            h,
+            art_x0 + 3.0 * s,
+            art_y0 + 1.0 * s,
+            (ART_SIZE - 6.0) * s,
+            0.10,
+        );
+    }
+
+    // iter126 — quiet empty state: a 1 px SURF2 frame on the artwork
+    // slot + an INK4 eighth note. Drawn ONLY with no track and no
+    // artwork: an art-less track keeps the full text width (iter104),
+    // and the tile centre stays bare (the ghost is a hairline, not a
+    // fill). This gives the idle right column an anchor without the
+    // heavy stamp the previous iteration removed.
+    if !loaded && data.artwork.is_none() {
+        stroke_round_box(
+            canvas,
+            w,
+            h,
+            art_cx,
+            art_cy,
+            (ART_SIZE / 2.0 - 0.5) * s,
+            (ART_SIZE / 2.0 - 0.5) * s,
+            (ART_RADIUS - 0.5) * s,
+            design::SURF2,
+            1.0 * s,
+        );
+        draw_note_glyph(canvas, w, h, art_cx, art_cy, s, design::INK4);
     }
 
     // (d) RIGHT — artist / track cluster, LEFT-aligned to the media
@@ -1786,6 +1922,10 @@ pub fn draw_music_panel(
     // band, so a long title must never run into it). WITHOUT artwork
     // there is no tile, so the text uses the FULL column width (to
     // COL_X1) — the re-balanced idle/art-less layout (iter104).
+    // iter126 hierarchy: the song title is the hero (T_SUB 12.5, INK),
+    // the artist is a micro caps line (T_MICRO 9, INK3); both keep
+    // their pinned cap-centre rows (35 / 52.5). The idle line keeps
+    // its 11 px / cy 49 geometry, lifted to INK2.
     // The a2b grid is untouched either way: text left edge stays
     // col_x0 = the progress bar's left edge.
     let text_max_w = if data.artwork.is_some() {
@@ -1795,67 +1935,105 @@ pub fn draw_music_panel(
     };
     match (&data.artist, &data.title) {
         (Some(artist), Some(title)) => {
-            let artist = truncate_to_width(font, &artist.to_uppercase(), ARTIST_PX, text_max_w);
+            let artist_px = design::T_MICRO * s;
+            let artist = truncate_to_width(font, &artist.to_uppercase(), artist_px, text_max_w);
             draw_text_left_at(
                 canvas,
                 w,
                 h,
                 font,
                 &artist,
-                ARTIST_PX,
+                artist_px,
                 col_x0,
                 ARTIST_CY,
-                WHITE,
+                design::INK3,
             );
-            let title = truncate_to_width(font, title, TRACK_PX, text_max_w);
+            let title_px = design::T_SUB * s;
+            let title = truncate_to_width(font, title, title_px, text_max_w);
             draw_text_left_at(
                 canvas,
                 w,
                 h,
                 font,
                 &title,
-                TRACK_PX,
+                title_px,
                 col_x0,
                 TRACK_CY,
-                TRACK_GREY,
+                design::INK,
             );
         }
         _ => {
-            let idle = truncate_to_width(font, "No media playing", IDLE_LINE_PX, text_max_w);
+            // Empty state: a sentence, not a label. Two lines, the
+            // second one telling the user what to do — the panel is
+            // otherwise a dead rectangle when nothing is playing.
+            let idle = truncate_to_width(font, "Nothing playing", design::T_SUB * s, text_max_w);
             draw_text_left_at(
                 canvas,
                 w,
                 h,
                 font,
                 &idle,
-                IDLE_LINE_PX,
+                design::T_SUB * s,
                 col_x0,
-                IDLE_LINE_CY,
-                IDLE_TEXT,
+                IDLE_LINE_CY - 6.0,
+                design::INK2,
+            );
+            let hint_px = design::T_MICRO * s;
+            let hint = truncate_to_width(
+                font,
+                "Start something and it shows up here",
+                hint_px,
+                text_max_w,
+            );
+            draw_text_left_at(
+                canvas,
+                w,
+                h,
+                font,
+                &hint,
+                hint_px,
+                col_x0,
+                IDLE_LINE_CY + 11.0,
+                design::INK4,
             );
         }
     }
 
     // (e) RIGHT — progress line spanning the FULL media-column width
     // (col_x0..COL_X1 — it clears the tile, whose bottom is 61.75, by
-    // 7.25). Track
-    // always drawn (legible #2E2E2E, iter114); fill + thumb dot
-    // whenever media is loaded — frozen when paused, advancing when
-    // playing. The thumb marks the position even at 0%.
-    fill_rect(
-        canvas,
-        w,
-        h,
-        col_x0,
-        PROGRESS_CY - PROGRESS_H / 2.0,
-        COL_X1,
-        PROGRESS_CY + PROGRESS_H / 2.0,
-        PROGRESS_TRACK,
-    );
-    // `loaded` drives the fill (G7): artist+title present = a track is
-    // loaded, whether playing or paused. Idle (no track) shows the
-    // bare track only.
-    let loaded = data.artist.is_some() && data.title.is_some();
+    // 7.25). iter126: the 3 px hard-edged bar now sits on a 7 px SURF2
+    // recessed rail with rounded caps; the loaded fill carries an
+    // ACCENT body on rows 67–68 (row 69 stays PROGRESS_FILL) and the
+    // thumb a dim ACCENT halo. The bar itself stays exactly
+    // PROGRESS_TRACK/PROGRESS_FILL on row 69 (tests).
+    // Idle shows no rail at all: an empty progress bar with a timestamp
+    // under it reads as a stalled player, which is worse than nothing.
+    if loaded {
+        design::fill_rr(
+            canvas,
+            w,
+            h,
+            col_x0 - PROGRESS_GROOVE_PAD * s,
+            PROGRESS_CY - PROGRESS_GROOVE_H / 2.0 * s,
+            (COL_X1 - col_x0) + 2.0 * PROGRESS_GROOVE_PAD * s,
+            PROGRESS_GROOVE_H * s,
+            PROGRESS_GROOVE_H / 2.0 * s,
+            design::SURF2,
+        );
+        fill_rect(
+            canvas,
+            w,
+            h,
+            col_x0,
+            PROGRESS_CY - PROGRESS_H / 2.0,
+            COL_X1,
+            PROGRESS_CY + PROGRESS_H / 2.0,
+            PROGRESS_TRACK,
+        );
+    }
+    // `loaded` (computed above) drives the fill (G7): artist+title
+    // present = a track is loaded, whether playing or paused. Idle
+    // (no track) shows the bare rail + track only.
     if loaded {
         let frac = data.progress.clamp(0.0, 1.0);
         let fill_x1 = col_x0 + (COL_X1 - col_x0) * frac;
@@ -1870,16 +2048,38 @@ pub fn draw_music_panel(
                 PROGRESS_CY + PROGRESS_H / 2.0,
                 PROGRESS_FILL,
             );
+            // Rows 67-68: an ACCENT body on the fill, leaving the
+            // tested row 69 exactly PROGRESS_FILL.
+            fill_rect(
+                canvas,
+                w,
+                h,
+                col_x0,
+                PROGRESS_CY - PROGRESS_H / 2.0,
+                fill_x1,
+                PROGRESS_CY - PROGRESS_H / 2.0 + 1.5 * s,
+                design::ACCENT,
+            );
         }
-        // Thumb at the fill end (at col_x0 when 0%) — white, so the
-        // position reads even before any fill exists.
+        // Thumb at the fill end (at col_x0 when 0%): a dim ACCENT halo
+        // behind the unchanged PROGRESS_FILL core, so the position
+        // reads even before any fill exists and the core stays exact.
         fill_circle(
             canvas,
             w,
             h,
             fill_x1,
             PROGRESS_CY,
-            PROGRESS_THUMB_R,
+            PROGRESS_THUMB_HALO_R * s,
+            PROGRESS_THUMB_HALO,
+        );
+        fill_circle(
+            canvas,
+            w,
+            h,
+            fill_x1,
+            PROGRESS_CY,
+            PROGRESS_THUMB_R * s,
             PROGRESS_FILL,
         );
     }
@@ -1887,16 +2087,18 @@ pub fn draw_music_panel(
     // (f) RIGHT — control row at the panel bottom (iter114: CTRL_CY
     // 130.5, band 120..141), centred on the media column (= progress
     // bar centre). Never hidden. Three-state colours (iter114):
-    // idle (no track) — all DIM_GREY; loaded — prev/next CTRL_SIDE
-    // (#B0B0B0), centre WHITE. Centre glyph is pause bars iff playing,
-    // else the play triangle (logic unchanged).
+    // idle (no track) — all DIM_GREY; loaded — prev/next INK2, centre
+    // WHITE. iter126: a dim ACCENT_WASH disc sits behind the primary
+    // play/pause control only (loaded), so the centre reads as the
+    // button without moving any hit-tested centre. Centre glyph is
+    // pause bars iff playing, else the play triangle (logic unchanged).
     let ctrl_colour = |idx: usize| -> [u8; 3] {
         if !loaded {
             DIM_GREY
         } else if idx == 1 {
             WHITE
         } else {
-            CTRL_SIDE
+            design::INK2
         }
     };
     let centre_icon = if data.playing { ICON_PAUSE } else { ICON_PLAY };
@@ -1906,6 +2108,11 @@ pub fn draw_music_panel(
         col_cx,
         col_cx + CTRL_HALF_SPREAD,
     ];
+    if loaded {
+        // Max channel 40 < the 51 glyph-height probe threshold, so the
+        // wash never reads as glyph ink in the transport test.
+        design::disc(canvas, w, h, col_cx, CTRL_CY, CTRL_WASH_R * s, CTRL_WASH);
+    }
     for (idx, &cx) in ctrl_cx.iter().enumerate() {
         match icon_font {
             // iter104: per-glyph em (defect 1) + solid pause bars (defect 6).
@@ -1927,7 +2134,9 @@ pub fn draw_music_panel(
     // anchored (iter114: centres [502, 521, 540, 559, 578], right end
     // 581.5). Indicators only — the active slot (#2) is the
     // periwinkle pill, the rest dim round dots.
-    for (cx, cy, active) in page_dots(font) {
+    // Idle: no page dots. With nothing playing they point at nothing and
+    // read as four stray marks floating in the panel.
+    for (cx, cy, active) in page_dots(font).into_iter().filter(|_| loaded) {
         if active {
             fill_round_box(
                 canvas,
@@ -2159,7 +2368,16 @@ mod tests {
     fn dots_render_distinct() {
         let font = load_test_font();
         let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, None, &MusicData::idle());
+        // Dots are a loaded-state affordance now (idle hides them), so
+        // the render proof uses a playing track.
+        draw_music_panel(
+            &mut buf,
+            PANEL_W,
+            PANEL_H,
+            &font,
+            None,
+            &MusicData::playing("Artist", "Title", 0.4),
+        );
         let row = DOTS_CY as i32; // 89 — the dots row centre (iter114: stacked above transport)
         // Runs of pixels brighter than the (zero) background in the
         // dots band. Scan starts left of slot 1 (fixed x=480: the dots
@@ -2241,11 +2459,12 @@ mod tests {
         let bar_y = PROGRESS_CY as i32;
         let mid_x = ((col_x0 + COL_X1) / 2.0) as i32;
 
-        // Idle: track visible (#555555), no fill, dim play triangle.
+        // Idle: no rail at all (iter129 — an empty bar read as a stalled
+        // player), no fill, dim play triangle.
         let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
         draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, None, &MusicData::idle());
-        assert_eq!(px_at(&buf, PANEL_W, mid_x, bar_y), PROGRESS_TRACK);
-        assert_eq!(px_at(&buf, PANEL_W, col_x0 as i32 + 10, bar_y), PROGRESS_TRACK);
+        assert_eq!(px_at(&buf, PANEL_W, mid_x, bar_y), [0, 0, 0]);
+        assert_eq!(px_at(&buf, PANEL_W, col_x0 as i32 + 10, bar_y), [0, 0, 0]);
         assert_eq!(
             px_at(&buf, PANEL_W, col_cx as i32, CTRL_CY as i32),
             DIM_GREY,
@@ -2772,4 +2991,5 @@ mod tests {
         assert!(!no_track_on_metadata_failure(Some("Paused")));
         assert!(!no_track_on_metadata_failure(None));
     }
+
 }

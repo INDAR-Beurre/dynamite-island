@@ -104,7 +104,9 @@ pub const MAX_LABEL_CHARS: usize = 90;
 
 pub const C_PRIMARY: (u8, u8, u8) = (255, 255, 255);
 pub const C_SECONDARY: (u8, u8, u8) = (192, 196, 201); // #C0C4C9
-pub const C_HIGHLIGHT: (u8, u8, u8) = (25, 26, 31); // #191A1F, selected row - r1d: reference selection is neutral dark, not navy
+pub const C_HIGHLIGHT: (u8, u8, u8) = (23, 24, 29); // iter127: SURF1 — same selected-row surface as the Launcher
+/// Accent used for the 2 px selection rule (matches the Launcher).
+pub const C_ACCENT: (u8, u8, u8) = (124, 162, 245); // #7CA2F5
 /// Scroll thumb (iter39 a10): subtle dark grey, same as the Launcher.
 pub const C_SCROLLBAR: (u8, u8, u8) = (64, 66, 70); // #404246
 /// Empty-state / placeholder tile colours (music-panel family).
@@ -112,11 +114,11 @@ pub const C_TILE_FILL: (u8, u8, u8) = (20, 20, 20); // #141414
 pub const C_TILE_BORDER: (u8, u8, u8) = (46, 46, 46); // #2E2E2E
 pub const C_TILE_GLYPH: (u8, u8, u8) = (74, 74, 74); // #4A4A4A
 /// Text-icon colours, copied from the script's inline SVG.
-pub const C_DOC_FILL: (u8, u8, u8) = (32, 33, 56); // #202138
-pub const C_DOC_STROKE: (u8, u8, u8) = (122, 162, 247); // #7aa2f7
-pub const C_DOC_LINE1: (u8, u8, u8) = (187, 154, 247); // #bb9af7
-pub const C_DOC_LINE2: (u8, u8, u8) = (125, 207, 255); // #7dcfff
-pub const C_DOC_LINE3: (u8, u8, u8) = (224, 228, 252); // #e0e4fc
+pub const C_DOC_FILL: (u8, u8, u8) = (34, 36, 43); // iter127: SURF2 neutral tile (was #202138 navy)
+pub const C_DOC_STROKE: (u8, u8, u8) = (66, 70, 80); // hairline edge, not a neon outline
+pub const C_DOC_LINE1: (u8, u8, u8) = (146, 152, 166); // INK3
+pub const C_DOC_LINE2: (u8, u8, u8) = (146, 152, 166); // INK3
+pub const C_DOC_LINE3: (u8, u8, u8) = (104, 109, 122); // INK4
 
 const SEARCH_Y: f32 = 14.0;
 const SEARCH_H: f32 = 36.0;
@@ -1821,6 +1823,21 @@ pub fn draw_clipboard_panel(
             };
             if i + c.offset == selected {
                 fill_rounded_rect(canvas, w, h, rect, ROW_R, C_HIGHLIGHT);
+                // iter127: 2 px accent rule on the selected row, same
+                // language as the Launcher selection.
+                fill_rounded_rect(
+                    canvas,
+                    w,
+                    h,
+                    ClipRect {
+                        x: rect.x + 2.0,
+                        y: rect.y + 7.0,
+                        w: 2.0,
+                        h: rect.h - 14.0,
+                    },
+                    1.0,
+                    C_ACCENT,
+                );
             }
             let thumb_cx = THUMB_X + THUMB_SIZE as f32 / 2.0; // 40
             let thumb_cy = rect.cy();
