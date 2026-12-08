@@ -1,41 +1,45 @@
-# dynamite-island — design overhaul report (2026-12-08)
+# dynamite-island — design overhaul report
 
-## What it was
-Pure-black CPU-rasterised capsule (67x25) + 9 panels, flat #000 fill, one bold face,
-no material, no motion identity. Judges scored it **3.1/10** (Judge Judy) and **3.8/10**
-(DeepSeek) on 30 categories.
+## Before (first capture, 2026-12-08)
+Capsule 67x25, flat #000 fill, one bold face, no rim, no depth, no motion identity.
+1-2-3-4 workspace discs permanently on screen; tray icons floating outside the pill.
+Judge Judy 3.1/10, DeepSeek critic 3.8/10 over 30 categories.
 
-## What changed
-- **Shared design system** `src/design.rs` (new): ink/surface/accent tokens, 5-step type
-  scale, `shade()` lit-edge model, `material()` post-pass applied to every panel.
-- **Liquid-glass material**: two-band specular edge (54 + 12), 7-level body gradient,
-  caustic band on panels >40 px, top sheen, bottom shade, 1 LSB ordered grain, chromatic
-  fringe, and a diagonal specular **sweep that travels with the morph**.
-- **Motion**: duration now follows distance (150–250 ms, log on area ratio) instead of a
-  fixed 233 ms; content rides the shell scale so a collapsing panel shrinks into the pill
-  instead of being guillotined; surface-tension radius (+3.5 px at mid-morph).
-- **Crossfade fixed**: outgoing fade 0→0.55 raw, incoming 0.32→1.0 eased — the old timings
-  left ~50 ms of bare capsule ("blackout"), which both judges ranked as the #1 defect.
-- **Panels**: calendar rules + tracked weekday caps + today ring; music idle re-laid out
-  (no dead progress rail, no page dots, two-line empty state); control-center cards +
-  accent-only-on-active toggles + thumb rebuild; launcher search field + accent rail +
-  ↵ hint; power discs with halo on the armed action; clipboard accent rail; workspace
-  discs now slide out of the capsule on hover (`WS_POP_TRAVEL` 24 px, 26 rad/s spring).
-- Tests: **321 passing** (was 317). Deploy race fixed: the supervisor respawns the old
-  inode, so `pkill -f 'dynamite_autostar[t]'` must run before `cp`.
-
-## Before / after
+## After (deployed 75bf286, 324 tests green)
 | | before | after |
 |---|---|---|
-| material | flat #000, no rim | lit rim, body gradient, sweep, grain |
-| morph | fixed 233 ms, 50 ms blackout | distance-scaled, continuous content |
-| collapsed | 4 static discs + pill | clean pill, discs pop on hover |
-| tests | 317 | 321 |
-| idle CPU / RSS | 2 % / 28 MB | 2 % / 45 MB |
+| capsule top lip (luma over a 92-luma wallpaper) | none | 181-186 |
+| capsule bottom lip | none | 106-109 (clears the backdrop) |
+| AA-band dark notch at arc corners | 53-58 | 81-90 = wallpaper |
+| pill interior | 16 -> 0 grey wash | 0,0,0 exactly |
+| collapse transition | 0 intermediate frames (hard cut) | 3 interpolated frames |
+| expand transition | ~2 poses | 6-9 poses, clock pinned to the header row |
+| type scale | literals per panel | design::T_* in calendar, music, power, wallpaper, workspace numbers, control centre |
+| workspace discs / tray | always on | hidden until the pointer is over the capsule |
+| slab tray icons | white rounded square | lettered placeholder disc |
 
-## Still open (judges' remaining complaints)
-- Tray icons render as a white slab + a glyph with no container.
-- Music panel is still bottom-heavy; transport is off the panel centre.
-- Clipboard/themes/wallpaper don't yet use the token system.
-- No hover/press micro-interaction is visible in captures.
-- Lockscreen lacks a date line and contrast protection over bright wallpapers.
+## Council scores by round (independent critics, screenshot-verified)
+- R1 A 5.5 / B 5.5 / C 2.5
+- R2 A 5.0 / B 6.5 / C 4.0
+- R3 A 6.0 / B 7.0 / C 5.5
+- R4 A 8.0 / B timeout / C 6.0
+- R5 A 8.0 / B 7.5 / C 5.5
+
+## Root causes found (not cosmetics)
+1. Morph double-island: both endpoint scratch buffers were sampled without the geometry translation, so every frame composited two islands offset by (17,30).
+2. `to_menu` was inverted, so the migrating clock anchored and faded on the wrong leg.
+3. Content was clipped by the capsule as it shrank; the outgoing panel is now composited at its own settled origin, scaled and faded in place.
+4. The back-pressure cap was 250 ms, longer than the 150 ms collapse: a close that began inside the window waited out the whole animation and drew the settled pill. Cap is now 34 ms (two ticks).
+5. Workspace discs were stuck on because WS_POP defaulted to 1.0 AND pointer_over latched true anywhere in the 1176x636 stage rather than the 67x25 capsule.
+
+## Still open
+- Collapse is smoother but coarse (3 poses; expand gets 6-9).
+- Clock handoff: last morph frame 44 px vs settled 50 px (font size still scaled by `s` in the CC landing path).
+- Capsule clip ramp is 1 px, not the 3 px the render code claims.
+- Calendar month header (11.5 px) is smaller than its date cells (13.5 px); fixing it re-calibrates the chevron band, which has to be re-measured on screen.
+- Lockscreen: no date line, ~1.1:1 secondary contrast.
+- Notification card occupies 115 px of the control centre for one line of text.
+- Wallpaper filmstrip inner chevrons overlap the first and last thumbnail.
+
+## Verdict
+Not yet 9/10. Capsule chrome 8.0; panels 7.5; motion 5.5-6.5 until the collapse reaches the expand's frame density and the clock handoff is pixel-exact.
