@@ -6012,7 +6012,12 @@ impl Island {
         // intermediate frames) whenever a live-repaint commit had just
         // landed. 34 ms = two 16 ms ticks.
         if let Some(at) = self.frame_pending {
-            if at.elapsed() < std::time::Duration::from_millis(34) {
+            // Never gate a running morph: the timer chain is the animation,
+            // and skipping ticks because a commit is outstanding produced 3
+            // poses on a close against 9 on an open (critic C5). Committing
+            // with a callback outstanding is legal; the cap exists only to
+            // rescue a compositor that never acks a hidden surface.
+            if self.morph.is_none() && at.elapsed() < std::time::Duration::from_millis(34) {
                 self.redraw_wanted = true;
                 return;
             }
