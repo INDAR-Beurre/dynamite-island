@@ -535,40 +535,7 @@ const SLOT_RING: usize = 2;
 /// outside), so interpolating all four channels together is the
 /// correct premultiplied blend.
 pub(crate) fn upscale_canvas_2x_into(src: &[u8], w: u32, h: u32, dst: &mut [u8]) {
-    let (w, h) = (w as usize, h as usize);
-    if w == 0 || h == 0 {
-        return;
-    }
-    let (bw, bh) = (2 * w, 2 * h);
-    debug_assert_eq!(src.len(), w * h * 4);
-    debug_assert_eq!(dst.len(), bw * bh * 4);
-    for dy in 0..bh {
-        let j = dy / 2;
-        let (y0, y1, wy0, wy1) = if dy % 2 == 0 {
-            (j.saturating_sub(1), j, 1u32, 3u32)
-        } else {
-            (j, (j + 1).min(h - 1), 3u32, 1u32)
-        };
-        for dx in 0..bw {
-            let i = dx / 2;
-            let (x0, x1, wx0, wx1) = if dx % 2 == 0 {
-                (i.saturating_sub(1), i, 1u32, 3u32)
-            } else {
-                (i, (i + 1).min(w - 1), 3u32, 1u32)
-            };
-            let di = (dy * bw + dx) * 4;
-            for c in 0..4 {
-                let s00 = src[(y0 * w + x0) * 4 + c] as u32;
-                let s01 = src[(y0 * w + x1) * 4 + c] as u32;
-                let s10 = src[(y1 * w + x0) * 4 + c] as u32;
-                let s11 = src[(y1 * w + x1) * 4 + c] as u32;
-                // Horizontal first (rounded), then vertical (rounded).
-                let top = (wx0 * s00 + wx1 * s01 + 2) / 4;
-                let bot = (wx0 * s10 + wx1 * s11 + 2) / 4;
-                dst[di + c] = ((wy0 * top + wy1 * bot + 2) / 4) as u8;
-            }
-        }
-    }
+    upscale_canvas_2x_region(src, w, h, dst, (0, 0, w as i32, h as i32));
 }
 
 /// Allocating wrapper around [`upscale_canvas_2x_into`] (tests).
@@ -645,6 +612,31 @@ pub(crate) fn upscale_canvas_2x_region(
     let dx1 = (r.2 as usize) * 2;
     let dy0 = (r.1 as usize) * 2;
     let dy1 = (r.3 as usize) * 2;
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: SSE2 is part of the x86_64 baseline; every index is
+        // clamped to the source canvas, so all loads/stores are in
+        // bounds, and the destination stride matches `bw`.
+        unsafe { upscale_region_sse2(src, wu, hu, dst, bw, dx0, dx1, dy0, dy1) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    upscale_region_scalar(src, wu, hu, dst, bw, dx0, dx1, dy0, dy1);
+}
+
+/// Portable fallback for [`upscale_canvas_2x_region`] (iter150): the
+/// original per-channel fixed-point loop, kept for non-x86_64 hosts.
+#[cfg(any(test, not(target_arch = "x86_64")))]
+fn upscale_region_scalar(
+    src: &[u8],
+    wu: usize,
+    hu: usize,
+    dst: &mut [u8],
+    bw: usize,
+    dx0: usize,
+    dx1: usize,
+    dy0: usize,
+    dy1: usize,
+) {
     for dy in dy0..dy1 {
         let j = dy / 2;
         let (y0, y1, wy0, wy1) = if dy % 2 == 0 {
@@ -669,6 +661,89 @@ pub(crate) fn upscale_canvas_2x_region(
                 let bot = (wx0 * s10 + wx1 * s11 + 2) / 4;
                 dst[di + c] = ((wy0 * top + wy1 * bot + 2) / 4) as u8;
             }
+        }
+    }
+}
+
+/// SSE2 region upscale (iter150): four channels ride one register.
+/// The weights are only 1 and 3, so `3p` is `p + (p << 1)` — no
+/// multiplies at all. Two destination columns share the same three
+/// source columns per row, so the loop is unrolled by the column pair
+/// and each row pair's horizontal blends feed both output rows.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn upscale_region_sse2(
+    src: &[u8],
+    wu: usize,
+    hu: usize,
+    dst: &mut [u8],
+    bw: usize,
+    dx0: usize,
+    dx1: usize,
+    dy0: usize,
+    dy1: usize,
+) {
+    use std::arch::x86_64::*;
+
+    // (w0*p0 + w1*p1 + 2) >> 2 with {w0, w1} = {1, 3}.
+    #[inline(always)]
+    unsafe fn blend(p0: __m128i, p1: __m128i, p0_is_three: bool) -> __m128i {
+        let triple = if p0_is_three { p0 } else { p1 };
+        let sum = _mm_add_epi16(_mm_add_epi16(p0, p1), _mm_slli_epi16(triple, 1));
+        _mm_srli_epi16(_mm_add_epi16(sum, _mm_set1_epi16(2)), 2)
+    }
+    // Four BGRA bytes -> four u16 lanes.
+    #[inline(always)]
+    unsafe fn px4(p: *const u8, zero: __m128i) -> __m128i {
+        let word = std::ptr::read_unaligned(p as *const i32);
+        _mm_unpacklo_epi8(_mm_cvtsi32_si128(word), zero)
+    }
+
+    let zero = _mm_setzero_si128();
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    for dy in dy0..dy1 {
+        let j = dy / 2;
+        let (y0, y1, wy0, wy1) = if dy % 2 == 0 {
+            (j.saturating_sub(1), j, 1u32, 3u32)
+        } else {
+            (j, (j + 1).min(hu - 1), 3u32, 1u32)
+        };
+        let row0 = sp.add(y0 * wu * 4);
+        let row1 = sp.add(y1 * wu * 4);
+        let out = dp.add(dy * bw * 4);
+        let mut dx = dx0;
+        while dx < dx1 {
+            let i = dx / 2;
+            let left = i.saturating_sub(1);
+            let right = (i + 1).min(wu - 1);
+            let a0 = px4(row0.add(left * 4), zero);
+            let b0 = px4(row0.add(i * 4), zero);
+            let c0 = px4(row0.add(right * 4), zero);
+            let a1 = px4(row1.add(left * 4), zero);
+            let b1 = px4(row1.add(i * 4), zero);
+            let c1 = px4(row1.add(right * 4), zero);
+            // Even column: 1/4 of the left sample + 3/4 of the centre.
+            let he0 = blend(a0, b0, false);
+            let he1 = blend(a1, b1, false);
+            let ve = blend(he0, he1, wy0 == 3);
+            // Odd column: 3/4 of the centre + 1/4 of the right sample.
+            let ho0 = blend(b0, c0, true);
+            let ho1 = blend(b1, c1, true);
+            let vo = blend(ho0, ho1, wy0 == 3);
+            let pe = _mm_packus_epi16(ve, ve);
+            std::ptr::write_unaligned(
+                out.add(dx * 4) as *mut i32,
+                _mm_cvtsi128_si32(pe),
+            );
+            if dx + 1 < dx1 {
+                let po = _mm_packus_epi16(vo, vo);
+                std::ptr::write_unaligned(
+                    out.add((dx + 1) * 4) as *mut i32,
+                    _mm_cvtsi128_si32(po),
+                );
+            }
+            dx += 2;
         }
     }
 }
@@ -2910,6 +2985,24 @@ fn draw_top_row_2x(
 /// `opacity` so the migrating morph clock (r1d §14) can fade on the
 /// same eased progress. Per-channel max() composite over the
 /// already-drawn capsule, same AA as lock_timer.
+/// Advance width of `text` in the pill's clock face at `px` — exactly
+/// the sum `draw_text_centred_in` centres with (glyph advances plus the
+/// inter-glyph tracking), so a caller can solve for the px at which this
+/// face lands on another face's advance and hand over at equal width.
+fn pill_clock_advance(font: &fontdue::Font, text: &str, px: f32) -> f32 {
+    let tracking = lock_timer::TRACKING_PER_PX * px;
+    let n = text.chars().count();
+    let mut width = 0.0f32;
+    for (i, ch) in text.chars().enumerate() {
+        let (m, _) = lock_timer::rasterize_cached(font, ch, px);
+        width += m.advance_width;
+        if i + 1 < n {
+            width += tracking;
+        }
+    }
+    width
+}
+
 fn draw_text_centred_in(
     canvas: &mut [u8],
     bw: u32,
@@ -3944,6 +4037,10 @@ fn draw_morph_frame(
     // rects (plus the previous frame's), so a morph frame costs its
     // capsule's pixels instead of the whole 1176x636 stage.
     region: (i32, i32, i32, i32),
+    // iter150: true on the first frame of a morph only — both endpoint
+    // scratches are pure functions of the state pair, so they are drawn
+    // once and re-composited on every later frame.
+    redraw_endpoints: bool,
 ) {
     let rgn = clip_rect(region, w, h);
     let wf = w as f32;
@@ -3978,6 +4075,10 @@ fn draw_morph_frame(
     // neither scratch draws it.
     let migrating_clock = (from_state == IslandState::Collapsed)
         != (to_state == IslandState::Collapsed);
+    let __m0 = std::time::Instant::now();
+    if redraw_endpoints {
+    clear_rect(scratch_from, w, h, region);
+    clear_rect(scratch_to, w, h, region);
     draw_state_into(
         scratch_from,
         w,
@@ -4002,6 +4103,8 @@ fn draw_morph_frame(
         lock_wallpaper,
         migrating_clock,
     );
+    }
+    let __m1 = __m0.elapsed();
     // Fake frost (iter29): the capsule base is the blurred wallpaper
     // under the interpolated flat fill (opaque interior — no sharp
     // bleed); endpoint scratches composite over it below.
@@ -4042,19 +4145,49 @@ fn draw_morph_frame(
         let j = ((sy as u32 * w + sx as u32) * 4) as usize;
         [buf[j], buf[j + 1], buf[j + 2], buf[j + 3]]
     };
+    // iter150: the flat fill is opaque black for every state
+    // (`FROST_ALPHA_*` is 1.0), so the per-pixel wallpaper sample and
+    // its local mean are dead work — they only fed a fill that
+    // short-circuits to black. Keep the branch so a future translucent
+    // fill still gets its frost.
+    let __m2 = std::time::Instant::now();
+    let use_frost = morph_fill_alpha < 1.0;
     for y in rgn.1..rgn.3 {
         // Bounded to the damage rect: pixels outside it are neither
         // upscaled nor damaged, so the previous frame's identical bytes
         // stay on screen. Only `dmg` is ever written here.
+        let ly = y as f32 + 0.5 - oy;
+        if ly < -0.5 || ly > fh + 0.5 {
+            continue;
+        }
+        let qy = (ly - fh / 2.0).abs() - (fh / 2.0 - fr);
+        let row = (y as u32 * w) as usize;
         for x in rgn.0..rgn.2 {
-            let a = rounded_rect_alpha(
-                x as f32 + 0.5 - ox,
-                y as f32 + 0.5 - oy,
-                fw,
-                fh,
-                fr,
-            );
-            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            let lx = x as f32 + 0.5 - ox;
+            if lx < -0.5 || lx > fw + 0.5 {
+                continue;
+            }
+            // Capsule coverage: the same rounded-rect SDF as
+            // `rounded_rect_alpha`, but the sqrt only runs inside the
+            // four corner squares — a straight edge is a 1 px linear
+            // ramp and the interior is exactly 1.
+            let qx = (lx - fw / 2.0).abs() - (fw / 2.0 - fr);
+            let d = if qx <= 0.0 && qy <= 0.0 {
+                qx.max(qy) - fr
+            } else if qx <= 0.0 {
+                qy - fr
+            } else if qy <= 0.0 {
+                qx - fr
+            } else {
+                (qx * qx + qy * qy).sqrt() - fr
+            };
+            let a = (0.5 - d).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                // Outside the capsule the damage rect was already
+                // cleared to transparent black above; nothing to write.
+                continue;
+            }
+            let i = (row + x as usize) * 4;
             canvas[i] = 0;
             canvas[i + 1] = 0;
             canvas[i + 2] = 0;
@@ -4064,19 +4197,9 @@ fn draw_morph_frame(
             // translucent base would snap to opaque at morph end.
             // (The blur branch below overwrites all four channels.)
             canvas[i + 3] = (a * 255.0) as u8;
-            if a <= 0.0 {
-                continue;
-            }
             // Fake frost (iter29): blurred wallpaper under the
             // interpolated flat fill replaces the black base.
-            if morph_live.is_some() || morph_bg.is_some() {
-                let d = rounded_rect_sdf(
-                    x as f32 + 0.5 - ox,
-                    y as f32 + 0.5 - oy,
-                    fw,
-                    fh,
-                    fr,
-                );
+            if use_frost && (morph_live.is_some() || morph_bg.is_some()) {
                 // iter103: same shared fill as the settled panels —
                 // neutralised sample + its local mean (deviation 0
                 // on the uniform fallback).
@@ -4087,17 +4210,7 @@ fn draw_morph_frame(
                     ),
                     None => (morph_uniform, morph_uniform),
                 };
-                let p = frost_fill_px_blur(
-                    a,
-                    d,
-                    x as f32 + 0.5 - ox,
-                    y as f32 + 0.5 - oy,
-                    fw,
-                    fh,
-                    morph_fill_alpha,
-                    s,
-                    lm,
-                );
+                let p = frost_fill_px_blur(a, d, lx, ly, fw, fh, morph_fill_alpha, s, lm);
                 // iter91: p is RGB, canvas is BGRA - swap channels
                 // on write (p[2]->B, p[1]->G, p[0]->R), same R<>B
                 // fix as the settled-panel loop above.
@@ -4105,7 +4218,7 @@ fn draw_morph_frame(
                 canvas[i + 1] = p[1];
                 canvas[i + 2] = p[0];
                 canvas[i + 3] = p[3];
-            } else {
+            } else if use_frost {
                 // No blurred wallpaper: opaque dark floor, same value
                 // as frost_fill_px (FROST_FLOOR * fill_alpha), so the
                 // morph capsule matches the settled panels exactly.
@@ -4141,7 +4254,32 @@ fn draw_morph_frame(
             // combined source is the brighter of the two faded
             // scratches (true cross-fade); its coverage `sa` is the
             // max of the two faded alphas.
+            // iter152: a migrating clock means the outgoing scratch is
+            // empty (pf is all zeros) and the capsule base is the
+            // opaque-black fill, so the alpha-OVER below reduces to
+            // scaling the incoming premultiplied colour by its own
+            // opacity. Same arithmetic, a third of the work — this is
+            // the interior of the capsule, i.e. most of its pixels.
+            if migrating_clock && !use_frost {
+                if pt[3] == 0 {
+                    continue;
+                }
+                let ai = frame.incoming_opacity * a;
+                canvas[i] = (pt[0] as f32 * ai) as u8;
+                canvas[i + 1] = (pt[1] as f32 * ai) as u8;
+                canvas[i + 2] = (pt[2] as f32 * ai) as u8;
+                if a < 1.0 {
+                    let sa = (pt[3] as f32 * ai / 255.0).clamp(0.0, 1.0);
+                    let base_a = canvas[i + 3] as f32 / 255.0;
+                    canvas[i + 3] = ((sa + base_a * (1.0 - sa)) * 255.0) as u8;
+                }
+                continue;
+            }
             let sa = ((pf[3] as f32 * ao).max(pt[3] as f32 * ai) / 255.0).clamp(0.0, 1.0);
+            if sa <= 0.0 {
+                // Nothing over the base: the write above is final.
+                continue;
+            }
             let base_a = canvas[i + 3] as f32 / 255.0;
             for c in 0..3 {
                 let vo = pf[c] as f32 * ao;
@@ -4151,6 +4289,16 @@ fn draw_morph_frame(
             }
             canvas[i + 3] = ((sa + base_a * (1.0 - sa)) * 255.0) as u8;
         }
+    }
+    let __m3 = __m2.elapsed();
+    if std::env::var_os("DYN_PROF").is_some() {
+        eprintln!(
+            "MORPH draws={:?} capsule={:?} outgoing={:?} total={:?}",
+            __m1,
+            __m3,
+            __m2.elapsed() - __m3,
+            __m0.elapsed()
+        );
     }
     // r1d §14: on pill <-> menu morphs the OUTGOING panel fades and
     // scales in place, at its OWN settled origin — it is never
@@ -4348,10 +4496,16 @@ fn draw_morph_frame(
         };
         // Centre fractions interpolate between the two endpoint
         // positions; the pair flips on collapse so the track reverses.
-        let fx0 = if to_menu { 0.437 } else { fx_expanded };
-        let fx1 = if to_menu { fx_expanded } else { 0.437 };
-        let fy0 = if to_menu { 0.512 } else { fy_expanded };
-        let fy1 = if to_menu { fy_expanded } else { 0.512 };
+        // The pill endpoint is the pill's OWN clock centre, not a
+        // tuned fraction: the settled pill centres the clock's advance
+        // in the pill rect, i.e. (0.5, 0.5). The old (0.437, 0.512)
+        // put the migrating clock 10.6 px left and 0.3 px low of the
+        // clock it replaces, so the first expand frame snapped sideways
+        // and the last collapse frame snapped back.
+        let fx0 = if to_menu { 0.5 } else { fx_expanded };
+        let fx1 = if to_menu { fx_expanded } else { 0.5 };
+        let fy0 = if to_menu { 0.5 } else { fy_expanded };
+        let fy1 = if to_menu { fy_expanded } else { 0.5 };
         let cx = ox + fw * (fx0 + (fx1 - fx0) * p);
         // r1d §14 fix: on a CC endpoint the header line is a FIXED stage
         // row (line-box top 2 px below the panel origin), so pin the
@@ -4376,7 +4530,28 @@ fn draw_morph_frame(
             Some(v) => v,
             None => oy + fh * (fy0 + (fy1 - fy0) * p),
         };
-        let px = if to_menu {
+        // iter151: ONE clock face through the flight on a CC
+        // endpoint. The pill's own face is the primary — it starts at
+        // exactly the size the settled pill draws and grows to the
+        // size whose advance matches the CC header's, so the hand-off
+        // to the header face happens at equal width. Before this the
+        // header face (18 px, 41 px of ink) was drawn from the first
+        // frame, so the pill's 13.6 px / 35 px clock popped wider the
+        // instant an expand began and popped back on the last
+        // collapse frame.
+        let q = if to_menu { p } else { 1.0 - p };
+        let hdr_style = design::Style::new(design::T_TITLE, design::INK);
+        let hdr_w = design::width(font, &clock_text, hdr_style);
+        let pill_face = clock_font().unwrap_or(font);
+        let adv0 = pill_clock_advance(pill_face, &clock_text, px_collapsed);
+        let px_land = if adv0 > 0.0 {
+            (px_collapsed * hdr_w / adv0).min(px_collapsed * 1.6)
+        } else {
+            px_collapsed
+        };
+        let px = if expanded_is_cc {
+            px_collapsed + (px_land - px_collapsed) * q.clamp(0.0, 1.0)
+        } else if to_menu {
             px_collapsed + (px_expanded - px_collapsed) * p
         } else {
             px_expanded + (px_collapsed - px_expanded) * p
@@ -4392,6 +4567,13 @@ fn draw_morph_frame(
         } else {
             frame.incoming_opacity
         };
+        if std::env::var_os("DYN_PROF").is_some() {
+            eprintln!(
+                "CLOCK p={:.3} q={:.3} cx={:.1} cy={:.1} px={:.2} op={:.2} to_menu={} cc={} face={}",
+                p, q, cx, cy, px, clock_op, to_menu, expanded_is_cc,
+                if expanded_is_cc && q >= 1.0 { "cc" } else { "pill" }
+            );
+        }
         if clock_op > 0.0 {
             // A window centred on the migrating centre, generous
             // enough to hold the grown line box; draw_text_centred_in
@@ -4403,12 +4585,12 @@ fn draw_morph_frame(
             // settled CC header is design::text in ui_font — no
             // tracking, INK, line-box top on the header row — so a
             // clock_font() landing was 6 px wider and ~74 ink darker
-            // than the frame it hands off to. Draw the CC landing
-            // through that same painter at the interpolated centre;
-            // the pill landing keeps the pill's own clock face.
-            if to_menu && expanded_is_cc {
-                let hdr_style = design::Style::new(design::T_TITLE, design::INK);
-                let hdr_w = design::width(ui_font(), &clock_text, hdr_style);
+            // than the frame it hands off to. iter151: the header face
+            // is used ONLY on the topped-out frame (q == 1), where the
+            // pill face has already grown to the same advance, so the
+            // typeface change happens at rest at identical width; every
+            // moving frame keeps the pill's face.
+            if expanded_is_cc && q >= 1.0 {
                 let hdr_h = design::line_h(ui_font(), hdr_style);
                 design::text(
                     canvas,
@@ -4494,6 +4676,12 @@ struct Island {
     // content is fading out, and the timer token driving it.
     morph: Option<morph::Morph>,
     morph_from_state: IslandState,
+    // iter150: the endpoint pair whose contents are already in the two
+    // morph scratches. Both endpoint draws are pure functions of the
+    // state pair (content_scale only reaches the Collapsed clock, and
+    // that clock is suppressed while it migrates), so a morph draws
+    // them once and composites them on every frame.
+    morph_drawn: Option<(IslandState, IslandState)>,
     morph_token: Option<calloop::RegistrationToken>,
     // Morph endpoints (v0.7, S-1): the geometries the running morph
     // interpolates between, so draw_if_ready can recover the raw
@@ -5607,6 +5795,7 @@ impl Island {
             self.morph.is_some()
         );
         self.morph_from_state = self.state;
+        self.morph_drawn = None;
         self.state = new_state;
         if new_state != IslandState::ControlCenter
             || self.morph_from_state != IslandState::ControlCenter
@@ -6259,6 +6448,7 @@ impl Island {
         // inside dmg too now (the capsule loop is bounded below), and
         // fresh memfds are already zero, so a stage-sized memset every
         // 16 ms was pure waste.
+        let __t0 = std::time::Instant::now();
         clear_rect(stage_1x, w, h, dmg);
         match morph_frame {
             Some(frame) if !frame.done => {
@@ -6275,14 +6465,20 @@ impl Island {
                 if self.morph_scratch_from.len() != need_from {
                     self.morph_scratch_from.resize(need_from, 0);
                 }
-                clear_rect(&mut self.morph_scratch_from, w, h, dmg);
                 // iter24: the to-scratch is stage-sized too (w, h are
                 // the stage size; the old target-panel size is gone).
                 let need_to = (w * h * 4) as usize;
                 if self.morph_scratch_to.len() != need_to {
                     self.morph_scratch_to.resize(need_to, 0);
                 }
-                clear_rect(&mut self.morph_scratch_to, w, h, dmg);
+                // iter150: draw the two endpoint contents ONCE per
+                // morph. They do not depend on the frame: the only
+                // frame-dependent input, content_scale, is read solely
+                // by the Collapsed clock, which a migrating morph draws
+                // itself. Re-drawing them every frame cost 12-14 ms.
+                let endpoints = (from_state, to_state);
+                let redraw_endpoints = self.morph_drawn != Some(endpoints)
+                    || self.morph_scratch_from.len() != need_from;
                 // The specular sweep rides the morph clock: the glass lip
                 // catches one highlight per transition, and the settled
                 // pass disarms it (see design::set_sweep).
@@ -6312,7 +6508,11 @@ impl Island {
                     &lock_data,
                     lock_wallpaper,
                     dmg,
+                    redraw_endpoints,
                 );
+                if redraw_endpoints {
+                    self.morph_drawn = Some(endpoints);
+                }
             }
             _ => {
                 if morph_frame.map(|f| f.done).unwrap_or(false) {
@@ -6343,6 +6543,7 @@ impl Island {
                 );
             }
         }
+        let __t_draw = __t0.elapsed();
         // iter108: upscale the 1x stage into the 2x shm buffer
         // (RENDER_SCALE). Settled frames upscale only their damage rect;
         // a morph/lockscreen frame is a full repaint.
@@ -6352,7 +6553,9 @@ impl Island {
             return;
         };
         dump_stage_frame(&self.scale_scratch, w, h);
+        let __t_dump = __t0.elapsed();
         upscale_canvas_2x_region(&self.scale_scratch, w, h, canvas, dmg);
+        let __t_up = __t0.elapsed();
         // r1d §22: a settled expanded panel repaints its CONTENT at 2x
         // over the upscaled capsule. The morph path keeps the region
         // upscale (its frames blend two panel geometries, so there is no
@@ -6406,6 +6609,19 @@ impl Island {
             (dmg.3 - dmg.1) * RENDER_SCALE as i32,
         );
         surface.commit();
+        if std::env::var_os("DYN_PROF").is_some() {
+            eprintln!(
+                "PROF state={:?} morph={} draw={:?} dump={:?} upscale={:?} precommit={:?} total={:?} dmg={:?}",
+                self.state,
+                frame_running,
+                __t_draw,
+                __t_dump - __t_draw,
+                __t_up - __t_dump,
+                __t0.elapsed() - __t_up,
+                __t0.elapsed(),
+                dmg
+            );
+        }
         // F-A step 1: ask for the release notification; the next draw
         // waits for it (or for the 250 ms safety cap).
         surface.frame(&self.qh, surface.clone());
@@ -7756,6 +7972,7 @@ fn main() {
         lock_wallpaper: None,
         morph: None,
         morph_from_state: IslandState::Collapsed,
+        morph_drawn: None,
         morph_token: None,
         morph_from_geom: morph::Geometry::collapsed(),
         morph_to_geom: morph::Geometry::collapsed(),
@@ -9535,6 +9752,43 @@ mod iter108_tests {
     }
 
     #[test]
+    fn upscale_region_matches_full() {
+        // iter150: the SSE2 region path must agree byte-for-byte with a
+        // full-canvas upscale for every rect shape it can be handed,
+        // including one-pixel slivers, odd edges and the canvas corners.
+        let (w, h) = (7u32, 5u32);
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        let mut seed: u32 = 0x9e37_79b9;
+        for v in src.iter_mut() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *v = (seed >> 24) as u8;
+        }
+        let mut full = vec![0u8; (2 * w * 2 * h * 4) as usize];
+        upscale_region_scalar(&src, w as usize, h as usize, &mut full, (2 * w) as usize, 0, (2 * w) as usize, 0, (2 * h) as usize);
+        for r in [
+            (0, 0, w as i32, h as i32),
+            (0, 0, 1, 1),
+            (6, 4, 7, 5),
+            (3, 0, 4, 5),
+            (0, 2, 7, 3),
+            (2, 1, 5, 4),
+        ] {
+            let mut dst = vec![0u8; (2 * w * 2 * h * 4) as usize];
+            upscale_canvas_2x_region(&src, w, h, &mut dst, r);
+            for dy in (r.1 * 2)..(r.3 * 2) {
+                for dx in (r.0 * 2)..(r.2 * 2) {
+                    let i = ((dy * (2 * w) as i32 + dx) * 4) as usize;
+                    assert_eq!(
+                        &dst[i..i + 4],
+                        &full[i..i + 4],
+                        "rect {r:?} px ({dx},{dy})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn upscale_empty_is_empty() {
         assert!(upscale_canvas_2x(&[], 0, 0).is_empty());
     }
@@ -10444,6 +10698,9 @@ mod morph_anchor_tests {
             &lock_data,
             None,
             (0, 0, w as i32, h as i32),
+            // Each call renders an independent frame into fresh
+            // scratches, so the endpoint cache must not apply.
+            true,
         );
         (canvas, w)
     }
@@ -10514,15 +10771,63 @@ mod morph_anchor_tests {
     }
 
     #[test]
-    fn tmp_clock_width() {
-        let (mc, mw) = render(IslandState::Collapsed, IslandState::ControlCenter, 1.0);
-        let m = lit_bbox(&mc, mw, 0, 640, 0, 31, 200).expect("morph clock");
+    fn expand_clock_starts_at_the_pill_size_and_ends_at_the_header_size() {
+        // iter151: the CC header face used to be drawn from the first
+        // frame of an expand, so the clock's ink popped 35 -> 41 px the
+        // instant the morph began (and popped back on the last collapse
+        // frame). Now the pill's own face is the primary for the whole
+        // flight and grows to the size whose advance matches the
+        // header's; the header face is used only on the topped-out
+        // frame. So the clock at raw 0 must be exactly the settled
+        // pill's clock, and at raw 1 exactly the settled header's.
         let (w, h) = (STAGE_W, STAGE_H);
-        let mut sc = vec![0u8; (w * h * 4) as usize];
         let lock_data = lockscreen::LockscreenData::video_defaults(h);
-        draw(&mut sc, w, h, IslandState::ControlCenter, ui_font(), None, &lock_data, None, false);
-        let s = lit_bbox(&sc, w, 0, 640, 0, 31, 200).expect("settled clock");
-        println!("TMP morph bbox={:?} width={} settled bbox={:?} width={}", m, m.1 - m.0 + 1, s, s.1 - s.0 + 1);
+        let mut pill = vec![0u8; (w * h * 4) as usize];
+        draw(
+            &mut pill,
+            w,
+            h,
+            IslandState::Collapsed,
+            ui_font(),
+            None,
+            &lock_data,
+            None,
+            false,
+        );
+        let mut cc = vec![0u8; (w * h * 4) as usize];
+        draw(
+            &mut cc,
+            w,
+            h,
+            IslandState::ControlCenter,
+            ui_font(),
+            None,
+            &lock_data,
+            None,
+            false,
+        );
+        // Clock-only windows: x380..620 skips the tray cluster on the
+        // pill (x >= 627) and holds both endpoint clocks.
+        let pill_clock = lit_bbox(&pill, w, 380, 620, 0, 31, 200).expect("settled pill clock");
+        let cc_clock = lit_bbox(&cc, w, 380, 620, 0, 31, 200).expect("settled CC clock");
+        let (mc, mw) = render(IslandState::Collapsed, IslandState::ControlCenter, 0.0);
+        let at0 = lit_bbox(&mc, mw, 380, 620, 0, 31, 200).expect("morph clock at raw 0");
+        assert_eq!(
+            at0, pill_clock,
+            "first expand frame draws the clock at {at0:?}, the settled pill at {pill_clock:?}"
+        );
+        let (mc1, mw1) = render(IslandState::Collapsed, IslandState::ControlCenter, 1.0);
+        let at1 = lit_bbox(&mc1, mw1, 380, 620, 0, 31, 200).expect("morph clock at raw 1");
+        assert_eq!(
+            at1, cc_clock,
+            "topped-out expand frame draws the clock at {at1:?}, the settled header at {cc_clock:?}"
+        );
+        let (kc, kw) = render(IslandState::ControlCenter, IslandState::Collapsed, 1.0);
+        let at_end = lit_bbox(&kc, kw, 380, 620, 0, 31, 200).expect("collapse-end clock");
+        assert_eq!(
+            at_end, pill_clock,
+            "last collapse frame draws the clock at {at_end:?}, the settled pill at {pill_clock:?}"
+        );
     }
 }
 
