@@ -100,46 +100,81 @@ fn transcribe_with_retry(
             }
             Err(error) => return Err(error).context("Gemini bad json"),
         };
-        let text = match transcript_text(&value) {
-            Some(text) => text,
-            None if attempt < 2 => {
+        match parse_transcript(&value) {
+            TranscriptResult::Text(text) => return Ok(text),
+            TranscriptResult::NoSpeech => return Ok(String::new()),
+            TranscriptResult::BlankStep | TranscriptResult::Missing if attempt < 2 => {
                 std::thread::sleep(retry_delay * (1 << attempt));
                 continue;
             }
-            None => {
+            TranscriptResult::BlankStep => return Ok(String::new()),
+            TranscriptResult::Missing => {
                 return Err(anyhow!(
                     "Gemini response missing completed transcript after retries"
                 ))
             }
-        };
-        if text.trim().is_empty() && attempt < 2 {
-            std::thread::sleep(retry_delay * (1 << attempt));
-            continue;
         }
-        return Ok(text.trim().to_string());
     }
     Err(anyhow!("Gemini retries exhausted"))
 }
 
-fn transcript_text(value: &serde_json::Value) -> Option<String> {
-    if value.get("status")?.as_str()? != "completed" {
-        return None;
+enum TranscriptResult {
+    Text(String),
+    NoSpeech,
+    BlankStep,
+    Missing,
+}
+
+fn parse_transcript(value: &serde_json::Value) -> TranscriptResult {
+    if value.get("status").and_then(|v| v.as_str()) != Some("completed") {
+        return TranscriptResult::Missing;
     }
+    let Some(steps) = value.get("steps").and_then(|v| v.as_array()) else {
+        // Interactions API returns status=completed with total_output_tokens=0
+        // and no steps array when the audio contains no intelligible speech.
+        if value
+            .pointer("/usage/total_output_tokens")
+            .and_then(|v| v.as_u64())
+            == Some(0)
+        {
+            return TranscriptResult::NoSpeech;
+        }
+        return TranscriptResult::Missing;
+    };
     let mut transcript = Vec::new();
-    for step in value.get("steps")?.as_array()? {
+    for step in steps {
         if step.get("type").and_then(|kind| kind.as_str()) != Some("model_output") {
             continue;
         }
-        for content in step.get("content")?.as_array()? {
+        let Some(contents) = step.get("content").and_then(|v| v.as_array()) else {
+            return TranscriptResult::Missing;
+        };
+        for content in contents {
             if content.get("type").and_then(|kind| kind.as_str()) == Some("text") {
-                transcript.push(content.get("text")?.as_str()?);
+                let Some(t) = content.get("text").and_then(|v| v.as_str()) else {
+                    return TranscriptResult::Missing;
+                };
+                transcript.push(t);
             }
         }
     }
     if transcript.is_empty() {
-        None
+        return TranscriptResult::Missing;
+    }
+    let joined = transcript.join(" ").trim().to_string();
+    if joined.is_empty() {
+        TranscriptResult::BlankStep
     } else {
-        Some(transcript.join(" ").trim().to_string())
+        TranscriptResult::Text(joined)
+    }
+}
+
+#[cfg(test)]
+fn transcript_text(value: &serde_json::Value) -> Option<String> {
+    match parse_transcript(value) {
+        TranscriptResult::Text(t) => Some(t),
+        TranscriptResult::BlankStep => Some(String::new()),
+        TranscriptResult::NoSpeech | TranscriptResult::Missing => None,
     }
 }
 
@@ -301,6 +336,21 @@ mod tests {
             ]
         });
         assert_eq!(transcript_text(&value).as_deref(), Some("Hello world."));
+    }
+
+    #[test]
+    fn completed_zero_output_without_steps_is_no_speech_not_error() {
+        let body = serde_json::json!({
+            "status": "completed",
+            "usage": {"total_output_tokens": 0},
+            "object": "interaction",
+            "model": "gemini-transcribe-1"
+        })
+        .to_string();
+        let (endpoint, server) = mock_server(vec![(200, &body)]);
+        let text = transcribe_with_retry("test", &endpoint, &[0.1; 1600], Duration::ZERO).unwrap();
+        assert_eq!(text, "");
+        assert_eq!(server.join().unwrap(), 1);
     }
 
     #[test]

@@ -201,7 +201,11 @@ impl IslandState {
     }
     fn size(self) -> (u32, u32) {
         match self {
-            Self::Collapsed | Self::Dictation => (cfg().collapsed_width, cfg().bar_height),
+            Self::Collapsed => (cfg().collapsed_width, cfg().bar_height),
+            Self::Dictation => (
+                (cfg().collapsed_width + 53).max(120),
+                (cfg().bar_height + 5).max(30),
+            ),
             Self::Lock => (54, 24),
             Self::Power => (power_panel::PANEL_W, power_panel::PANEL_H),
             Self::Music => (612, cfg().expanded_height),
@@ -217,7 +221,8 @@ impl IslandState {
     }
     fn radius(self) -> f32 {
         match self {
-            Self::Collapsed | Self::Dictation => 14.0,
+            Self::Collapsed => 14.0,
+            Self::Dictation => ((cfg().bar_height + 5).max(30) as f32) * 0.5,
             Self::Lock => 12.0,
             // Fullscreen rect: square corners, no capsule.
             Self::Lockscreen => 0.0,
@@ -1403,6 +1408,8 @@ fn content_rect(state: IslandState) -> (i32, i32, i32, i32) {
     let pad = if MENU_CYCLE.contains(&state) || state == IslandState::TrayMenu {
         (PANEL_SHADOW_BLUR + PANEL_SHADOW_OFF.1.abs() + NAV_DISC_R + NAV_DISC_GAP + 2.0).ceil()
             as i32
+    } else if state == IslandState::Dictation {
+        12
     } else {
         2
     };
@@ -2318,7 +2325,12 @@ const NAMESPACE: &str = "dynamite-rust";
 // Dictation waveform is drawn INSIDE the island pill, not as a second layer.
 static DICTATION_WAVE: Mutex<dictation_canvas::Wave> = Mutex::new(dictation_canvas::Wave::new());
 static DICTATION_STATUS: Mutex<dictation_canvas::Status> = Mutex::new(dictation_canvas::Status::Recording);
+static DICTATION_PREV_STATUS: Mutex<dictation_canvas::Status> = Mutex::new(dictation_canvas::Status::Recording);
 static DICTATION_STATUS_AT: std::sync::LazyLock<Mutex<std::time::Instant>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::time::Instant::now()));
+static DICTATION_STARTED_AT: std::sync::LazyLock<Mutex<std::time::Instant>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::time::Instant::now()));
+static DICTATION_LAST_TICK: std::sync::LazyLock<Mutex<std::time::Instant>> =
     std::sync::LazyLock::new(|| Mutex::new(std::time::Instant::now()));
 /// Fullscreen lockscreen-preview size: the Surface's logical output
 /// (mmsg `get all-monitors`, 12 Nov 2026: eDP-1 1504x1002 @ scale 1.5).
@@ -3148,6 +3160,67 @@ fn draw_top_row_2x(
 /// the sum `draw_text_centred_in` centres with (glyph advances plus the
 /// inter-glyph tracking), so a caller can solve for the px at which this
 /// face lands on another face's advance and hand over at equal width.
+fn draw_dictation_2x(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    font: &fontdue::Font,
+    fw: f32,
+    fh: f32,
+    fr: f32,
+    dx: f32,
+    status: dictation_canvas::Status,
+    prev_status: dictation_canvas::Status,
+    status_elapsed: f32,
+    session_elapsed: f32,
+    content_opacity: f32,
+    clock_opacity: f32,
+) {
+    let s = RENDER_SCALE as f32;
+    let cx_log = STAGE_W as f32 * 0.5 + dx;
+    let oy_log = STAGE_PAD_TOP;
+    {
+        let wave = DICTATION_WAVE.lock().unwrap();
+        dictation_canvas::render_dictation_2x(
+            canvas,
+            bw,
+            bh,
+            s,
+            cx_log,
+            oy_log,
+            fw,
+            fh,
+            fr,
+            &wave,
+            status,
+            prev_status,
+            status_elapsed,
+            session_elapsed,
+            content_opacity,
+        );
+    }
+    if clock_opacity > 0.004 {
+        let w2 = (fw * s).round().max(1.0) as u32;
+        let h2 = (fh * s).round().max(1.0) as u32;
+        let x0 = ((cx_log - fw * 0.5) * s).round() as i32;
+        let y0 = (oy_log * s).round() as i32;
+        let scale = 0.85 + 0.15 * clock_opacity;
+        draw_text_centred_in(
+            canvas,
+            bw,
+            bh,
+            x0,
+            y0,
+            w2,
+            h2,
+            clock_font().unwrap_or(font),
+            &hhmm(),
+            lock_timer::text_px(cfg().bar_height as f32) * s * scale,
+            clock_opacity,
+        );
+    }
+}
+
 fn pill_clock_advance(font: &fontdue::Font, text: &str, px: f32) -> f32 {
     let tracking = lock_timer::TRACKING_PER_PX * px;
     let n = text.chars().count();
@@ -4209,8 +4282,11 @@ fn draw_morph_frame(
     // r1d §14: exactly one Collapsed endpoint -> the clock migrates
     // (position + size interpolate on the same eased progress), so
     // neither scratch draws it.
-    let migrating_clock = (from_state == IslandState::Collapsed)
-        != (to_state == IslandState::Collapsed);
+    let is_dictation_pair = (from_state == IslandState::Collapsed
+        && to_state == IslandState::Dictation)
+        || (from_state == IslandState::Dictation && to_state == IslandState::Collapsed);
+    let migrating_clock = !is_dictation_pair
+        && ((from_state == IslandState::Collapsed) != (to_state == IslandState::Collapsed));
     let __m0 = std::time::Instant::now();
     if redraw_endpoints {
     clear_rect(scratch_from, w, h, region);
@@ -4797,6 +4873,8 @@ struct Island {
     lock_anim: Option<LockAnimRun>,
     lock_anim_token: Option<calloop::RegistrationToken>,
     lock_exit_target: IslandState,
+    dictation_token: Option<calloop::RegistrationToken>,
+    slot_rects: Vec<Option<(i32, i32, i32, i32)>>,
     // Morph scratch buffers (D7, iter13): reused across intermediate
     // frames instead of heap-allocating two fresh buffers per frame.
     // Grow-only: resized when a larger state is morphed to, zeroed
@@ -4986,15 +5064,14 @@ impl Island {
         if hidden {
             surface.set_input_region(None);
             layer.set_exclusive_zone(0);
-            layer.set_size(1, 1);
-        } else {
-            layer.set_exclusive_zone(pill_strip_px());
-            layer.set_size(STAGE_W, STAGE_H);
+            surface.attach(None, 0, 0);
+            surface.commit();
+            return;
         }
+        layer.set_exclusive_zone(pill_strip_px());
+        layer.set_size(STAGE_W, STAGE_H);
         surface.commit();
-        if !hidden {
-            self.update_input_region();
-        }
+        self.update_input_region();
         self.redraw_wanted = true;
         self.draw_if_ready();
     }
@@ -5911,6 +5988,53 @@ impl Island {
     /// mid-morph snaps to the settled end state; a command for a
     /// different state restarts the morph from the CURRENT interpolated
     /// geometry, never from a stale nominal size.
+    fn arm_dictation_timer(&mut self) {
+        if let Some(tok) = self.dictation_token.take() {
+            let _ = self.loop_handle.remove(tok);
+        }
+        *DICTATION_LAST_TICK.lock().unwrap() = std::time::Instant::now();
+        match self.loop_handle.insert_source(
+            Timer::from_duration(Duration::from_millis(16)),
+            |_, _, state: &mut Island| {
+                let is_dict = state.state == IslandState::Dictation
+                    || (state.morph.is_some()
+                        && (state.morph_from_state == IslandState::Dictation
+                            || state.state == IslandState::Dictation));
+                if !is_dict {
+                    state.dictation_token = None;
+                    return TimeoutAction::Drop;
+                }
+                let now = std::time::Instant::now();
+                let dt = {
+                    let mut last = DICTATION_LAST_TICK.lock().unwrap();
+                    let dt = now.duration_since(*last).as_secs_f32();
+                    *last = now;
+                    dt
+                };
+                DICTATION_WAVE.lock().unwrap().tick(dt);
+                if state.state == IslandState::Dictation && state.morph.is_none() {
+                    let status = *DICTATION_STATUS.lock().unwrap();
+                    let at = *DICTATION_STATUS_AT.lock().unwrap();
+                    let elapsed = now.duration_since(at);
+                    let collapse_due = match status {
+                        dictation_canvas::Status::Done => elapsed >= Duration::from_millis(1050),
+                        dictation_canvas::Status::Failed => elapsed >= Duration::from_millis(1150),
+                        _ => false,
+                    };
+                    if collapse_due {
+                        state.request_state(IslandState::Collapsed);
+                        return TimeoutAction::ToDuration(Duration::from_millis(16));
+                    }
+                }
+                state.draw_if_ready();
+                TimeoutAction::ToDuration(Duration::from_millis(16))
+            },
+        ) {
+            Ok(tok) => self.dictation_token = Some(tok),
+            Err(e) => eprintln!("dynamite-rust: dictation timer failed: {e:?}"),
+        }
+    }
+
     fn begin_morph(
         &mut self,
         loop_handle: &calloop::LoopHandle<'static, Self>,
@@ -5932,8 +6056,22 @@ impl Island {
                 morph::Geometry::new(f.width, f.height, f.radius)
             }
             None => {
-                let (w, h) = self.state.size();
-                morph::Geometry::new(w as f32, h as f32, self.state.radius())
+                if self.state == IslandState::Dictation {
+                    let status = *DICTATION_STATUS.lock().unwrap();
+                    let prev = *DICTATION_PREV_STATUS.lock().unwrap();
+                    let at = *DICTATION_STATUS_AT.lock().unwrap();
+                    let (w, h, r, _) = dictation_canvas::pill_geom(
+                        cfg().collapsed_width,
+                        cfg().bar_height,
+                        status,
+                        prev,
+                        at.elapsed().as_secs_f32(),
+                    );
+                    morph::Geometry::new(w, h, r)
+                } else {
+                    let (w, h) = self.state.size();
+                    morph::Geometry::new(w as f32, h as f32, self.state.radius())
+                }
             }
         };
         let (tw, th) = new_state.size();
@@ -6090,14 +6228,14 @@ impl Island {
             let _ = loop_handle.remove(tok);
         }
         match loop_handle.insert_source(
-            Timer::from_duration(Duration::from_millis(34)),
+            Timer::from_duration(Duration::from_millis(16)),
             |_, _, state: &mut Island| {
                 if state.morph.is_none() {
                     state.morph_token = None;
                     TimeoutAction::Drop
                 } else {
                     state.draw_if_ready();
-                    TimeoutAction::ToDuration(Duration::from_millis(34))
+                    TimeoutAction::ToDuration(Duration::from_millis(16))
                 }
             },
         ) {
@@ -6326,18 +6464,8 @@ impl Island {
     }
 
     fn draw_if_ready(&mut self) {
-        if self.state == IslandState::Dictation {
-            let status = *DICTATION_STATUS.lock().unwrap();
-            let at = *DICTATION_STATUS_AT.lock().unwrap();
-            if (status == dictation_canvas::Status::Done
-                || status == dictation_canvas::Status::Failed)
-                && std::time::Instant::now().duration_since(at)
-                    >= Duration::from_millis(1400)
-            {
-                self.apply_state_instant(IslandState::Collapsed);
-                *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
-                return;
-            }
+        if self.hidden_for_fullscreen {
+            return;
         }
         if self.layer.is_none() {
             return;
@@ -6358,7 +6486,10 @@ impl Island {
         // intermediate frames) whenever a live-repaint commit had just
         // landed. 34 ms = two 16 ms ticks.
         if let Some(at) = self.frame_pending {
-            if at.elapsed() < std::time::Duration::from_millis(34) {
+            if self.morph.is_none()
+                && self.state != IslandState::Dictation
+                && at.elapsed() < std::time::Duration::from_millis(34)
+            {
                 self.redraw_wanted = true;
                 return;
             }
@@ -6428,9 +6559,18 @@ impl Island {
             }
         };
         let lock_wallpaper = self.lock_wallpaper.as_deref();
+        let dictation_morph = morphing
+            && ((self.morph_from_state == IslandState::Collapsed
+                && self.state == IslandState::Dictation)
+                || (self.morph_from_state == IslandState::Dictation
+                    && self.state == IslandState::Collapsed));
         // iter108: the shm buffer is RENDER_SCALE x the logical size.
-        let render_scale = if !morphing
-            && matches!(self.state, IslandState::Collapsed | IslandState::Dictation | IslandState::TrayMenu)
+        let render_scale = if (!morphing
+            && matches!(
+                self.state,
+                IslandState::Collapsed | IslandState::Dictation | IslandState::TrayMenu
+            ))
+            || dictation_morph
         {
             RENDER_SCALE
         } else {
@@ -6452,6 +6592,7 @@ impl Island {
             self.buffer = None;
             self.pool = None;
             self.slots.clear();
+            self.slot_rects.clear();
             self.last_rect = None;
             // Fresh slots are zero-filled memfds: outside the damage
             // rect the buffer is transparent, which is exactly what the
@@ -6469,6 +6610,7 @@ impl Island {
                 }
                 if self.slots.len() == SLOT_RING {
                     self.slot_bytes = needed;
+                    self.slot_rects = vec![None; SLOT_RING];
                     self.pool = Some(fresh);
                 }
             }
@@ -6595,7 +6737,12 @@ impl Island {
         // (pill, workspace discs); its band is inside every content rect
         // already, but keep the lock-state full-repaint guard intact.
         rect = clip_rect(rect, w, h);
-        let dmg = clip_rect(union_rect(rect, self.last_rect.unwrap_or(rect)), w, h);
+        let prev_slot_rect = self.slot_rects.get(si).and_then(|r| *r).unwrap_or(rect);
+        let dmg = clip_rect(
+            union_rect(union_rect(rect, self.last_rect.unwrap_or(rect)), prev_slot_rect),
+            w,
+            h,
+        );
         // iter108: the stage is drawn at logical 1x into this reused
         // scratch (grow-only, same pattern as the morph scratches) and
         // upscaled 2x into the shm buffer after the match below.
@@ -6621,7 +6768,24 @@ impl Island {
         // inside dmg too now (the capsule loop is bounded below), and
         // fresh memfds are already zero, so a stage-sized memset every
         // 16 ms was pure waste.
+        let draw_dict_2x_early = render_scale == RENDER_SCALE
+            && (dictation_morph || (!frame_running && self.state == IslandState::Dictation));
         let __t0 = std::time::Instant::now();
+        if draw_dict_2x_early {
+            if morph_frame.map(|f| f.done).unwrap_or(false) {
+                if self.morph_from_state == IslandState::Dictation
+                    && self.state != IslandState::Dictation
+                {
+                    *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
+                    *DICTATION_PREV_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
+                }
+                self.morph = None;
+                Self::free_morph_scratches(
+                    &mut self.morph_scratch_from,
+                    &mut self.morph_scratch_to,
+                );
+            }
+        } else {
         clear_rect(stage_1x, w, h, dmg);
         match morph_frame {
             Some(frame) if !frame.done => {
@@ -6689,6 +6853,12 @@ impl Island {
             }
             _ => {
                 if morph_frame.map(|f| f.done).unwrap_or(false) {
+                    if self.morph_from_state == IslandState::Dictation
+                        && self.state != IslandState::Dictation
+                    {
+                        *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
+                        *DICTATION_PREV_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
+                    }
                     self.morph = None;
                     // iter125/F-B: any completed morph can free the
                     // ~5.9 MB pair — the settled draw needs only
@@ -6716,6 +6886,7 @@ impl Island {
                 );
             }
         }
+        }
         let __t_draw = __t0.elapsed();
         // iter108: upscale the 1x stage into the 2x shm buffer
         // (RENDER_SCALE). Settled frames upscale only their damage rect;
@@ -6727,7 +6898,76 @@ impl Island {
         };
         dump_stage_frame(&self.scale_scratch, w, h);
         let __t_dump = __t0.elapsed();
-        if render_scale == 1 {
+        let draw_dict_2x = render_scale == RENDER_SCALE
+            && (dictation_morph || (!frame_running && self.state == IslandState::Dictation));
+        if draw_dict_2x {
+            let d_dmg = (
+                dmg.0 * RENDER_SCALE as i32,
+                dmg.1 * RENDER_SCALE as i32,
+                dmg.2 * RENDER_SCALE as i32,
+                dmg.3 * RENDER_SCALE as i32,
+            );
+            clear_rect(canvas, bw, bh, d_dmg);
+            let now = std::time::Instant::now();
+            let status = *DICTATION_STATUS.lock().unwrap();
+            let prev_status = *DICTATION_PREV_STATUS.lock().unwrap();
+            let status_at = *DICTATION_STATUS_AT.lock().unwrap();
+            let started_at = *DICTATION_STARTED_AT.lock().unwrap();
+            let status_elapsed = now.duration_since(status_at).as_secs_f32();
+            let session_elapsed = now.duration_since(started_at).as_secs_f32();
+            if let Some(f) = morph_frame.filter(|f| !f.done) {
+                let to_dict = self.state == IslandState::Dictation;
+                let (content_op, clock_op) = if to_dict {
+                    let rp = f.raw_progress.clamp(0.0, 1.0);
+                    let c_in = ((rp - 0.25) / 0.60).clamp(0.0, 1.0);
+                    (c_in * c_in * (3.0 - 2.0 * c_in), f.outgoing_opacity)
+                } else {
+                    let rp = f.raw_progress.clamp(0.0, 1.0);
+                    let c_in = ((rp - 0.45) / 0.55).clamp(0.0, 1.0);
+                    (f.outgoing_opacity, c_in * c_in * (3.0 - 2.0 * c_in))
+                };
+                draw_dictation_2x(
+                    canvas,
+                    bw,
+                    bh,
+                    self.font,
+                    f.width,
+                    f.height,
+                    f.radius,
+                    0.0,
+                    status,
+                    prev_status,
+                    status_elapsed,
+                    session_elapsed,
+                    content_op,
+                    clock_op,
+                );
+            } else {
+                let (fw, fh, fr, dx) = dictation_canvas::pill_geom(
+                    cfg().collapsed_width,
+                    cfg().bar_height,
+                    status,
+                    prev_status,
+                    status_elapsed,
+                );
+                draw_dictation_2x(
+                    canvas,
+                    bw,
+                    bh,
+                    self.font,
+                    fw,
+                    fh,
+                    fr,
+                    dx,
+                    status,
+                    prev_status,
+                    status_elapsed,
+                    session_elapsed,
+                    1.0,
+                    0.0,
+                );
+            }
+        } else if render_scale == 1 {
             for row in dmg.1..dmg.3 {
                 let start = (row as usize * w as usize + dmg.0 as usize) * 4;
                 let end = start + (dmg.2 - dmg.0) as usize * 4;
@@ -6819,6 +7059,9 @@ impl Island {
         self.frame_pending = Some(std::time::Instant::now());
         self.redraw_wanted = frame_running;
         self.last_rect = Some(rect);
+        if si < self.slot_rects.len() {
+            self.slot_rects[si] = Some(rect);
+        }
         self.last_backdrop_factor = wallpaper_blur::backdrop_factor();
         self.buffer = Some(buffer);
         self.drawn_size = (w, h);
@@ -7907,23 +8150,7 @@ fn main() {
             .expect("fullscreen wake source");
     }
     ensure_fullscreen_watcher();
-    // Dictation loading spinner: 150 ms cadence while a transcription is
-    // pending; no timer source exists in other states.
-    {
-        let timer = Timer::from_duration(Duration::from_millis(150));
-        loop_handle
-            .insert_source(timer, move |_, _, state: &mut Island| {
-                let loading = state.state == IslandState::Dictation
-                    && *DICTATION_STATUS.lock().unwrap() == dictation_canvas::Status::Loading;
-                if loading {
-                    state.draw_if_ready();
-                    TimeoutAction::ToDuration(Duration::from_millis(150))
-                } else {
-                    TimeoutAction::Drop
-                }
-            })
-            .expect("dictation spinner timer source");
-    }
+
     // iter97: start the event-driven tag watcher (idempotent; the
     // 1 s poller below stays as fallback/resync).
     ensure_tag_watcher();
@@ -7959,11 +8186,7 @@ fn main() {
                 }
                 read_fullscreen_once();
                 state.sync_fullscreen_visibility();
-                if state.state == IslandState::Dictation
-                    && *DICTATION_STATUS.lock().unwrap() == dictation_canvas::Status::Loading
-                {
-                    state.draw_if_ready();
-                }
+
                 if (wallpaper_blur::backdrop_factor() - state.last_backdrop_factor).abs() > 0.05 {
                     changed = true;
                     state.draw_if_ready();
@@ -8110,36 +8333,56 @@ fn main() {
                                     state.draw_if_ready();
                                 }
                             } else if word == "dictation_start" {
+                                let now = std::time::Instant::now();
                                 *DICTATION_WAVE.lock().unwrap() = dictation_canvas::Wave::new();
+                                *DICTATION_PREV_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
                                 *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
-                                *DICTATION_STATUS_AT.lock().unwrap() = std::time::Instant::now();
+                                *DICTATION_STATUS_AT.lock().unwrap() = now;
+                                *DICTATION_STARTED_AT.lock().unwrap() = now;
                                 if state.state != IslandState::Dictation {
                                     state.request_state(IslandState::Dictation);
                                 }
+                                state.arm_dictation_timer();
                                 state.draw_if_ready();
-                            } else if word == "dictation_end" {
+                            } else if word == "dictation_end" || word == "dictation_empty" {
                                 if state.state == IslandState::Dictation {
                                     state.request_state(IslandState::Collapsed);
                                 }
                                 state.draw_if_ready();
                             } else if word == "dictation_loading" {
+                                let now = std::time::Instant::now();
+                                let prev = if state.state == IslandState::Dictation {
+                                    *DICTATION_STATUS.lock().unwrap()
+                                } else {
+                                    dictation_canvas::Status::Loading
+                                };
+                                *DICTATION_PREV_STATUS.lock().unwrap() = prev;
                                 *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Loading;
-                                *DICTATION_STATUS_AT.lock().unwrap() = std::time::Instant::now();
+                                *DICTATION_STATUS_AT.lock().unwrap() = now;
                                 if state.state != IslandState::Dictation {
                                     state.request_state(IslandState::Dictation);
                                 }
+                                state.arm_dictation_timer();
                                 state.draw_if_ready();
                             } else if word == "dictation_done" || word == "dictation_failed" {
+                                let now = std::time::Instant::now();
                                 let status = if word == "dictation_done" {
                                     dictation_canvas::Status::Done
                                 } else {
                                     dictation_canvas::Status::Failed
                                 };
+                                let prev = if state.state == IslandState::Dictation {
+                                    *DICTATION_STATUS.lock().unwrap()
+                                } else {
+                                    dictation_canvas::Status::Loading
+                                };
+                                *DICTATION_PREV_STATUS.lock().unwrap() = prev;
                                 *DICTATION_STATUS.lock().unwrap() = status;
-                                *DICTATION_STATUS_AT.lock().unwrap() = std::time::Instant::now();
+                                *DICTATION_STATUS_AT.lock().unwrap() = now;
                                 if state.state != IslandState::Dictation {
                                     state.request_state(IslandState::Dictation);
                                 }
+                                state.arm_dictation_timer();
                                 state.draw_if_ready();
                             } else if word == "quit" {
                                 state.loop_signal.stop();
@@ -8296,6 +8539,8 @@ fn main() {
         lock_anim: None,
         lock_anim_token: None,
         lock_exit_target: IslandState::Collapsed,
+        dictation_token: None,
+        slot_rects: Vec::new(),
         morph_scratch_from: Vec::new(),
         morph_scratch_to: Vec::new(),
         scale_scratch: Vec::new(),

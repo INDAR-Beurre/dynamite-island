@@ -23,7 +23,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{atomic::Ordering, Arc};
 
 /// The waveform is drawn by the Dynamite pill itself, not a second overlay.
@@ -112,7 +112,8 @@ fn main() {
     let (hk_tx, hk_rx) = unbounded::<HotkeyEvent>();
     let recording_flag = Arc::new(AtomicBool::new(false));
     let holding_flag = Arc::new(AtomicBool::new(false));
-    let transcriber = transcription::spawn(cfg, holding_flag.clone());
+    let active_session = Arc::new(AtomicU64::new(0));
+    let transcriber = transcription::spawn(cfg, holding_flag.clone(), active_session.clone());
     ctrl::spawn(hk_tx.clone(), recording_flag.clone());
     std::thread::spawn(move || {
         match hk::listen(hk_tx) {
@@ -140,6 +141,8 @@ fn main() {
     let mut recording = false; // Super+D hold (or the control socket's toggle)
     let mut quiet_frames = 0;
     let mut hold_active = false; // true while the Super+D hold is active
+    let mut session_id: u64 = 0;
+    let mut chunks_queued_in_session = false;
     let mut voice_frames: u32 = 0;
     let mut utterance: Vec<f32> = Vec::new();
     let mut buf: Vec<f32> = Vec::new();
@@ -185,13 +188,18 @@ fn main() {
                 dynamite_send(&msg);
                 quiet_frames = if voice { 0 } else { quiet_frames + 1 };
                 if chunk_ready(utterance.len(), quiet_frames) {
-                    finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep);
+                    if finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep, session_id) {
+                        chunks_queued_in_session = true;
+                    }
                     if !hold_active {
-                        finish_recording(&transcriber);
+                        finish_recording(&transcriber, session_id);
                     }
                 } else if !hold_active && ep.push(voice) == Decision::End {
-                    finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep);
-                    finish_recording(&transcriber);
+                    let queued = finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep, session_id);
+                    if queued {
+                        chunks_queued_in_session = true;
+                    }
+                    finish_recording(&transcriber, session_id);
                     // Socket-driven toggle mode keeps going until the next toggle
                 }
             } else {
@@ -207,6 +215,9 @@ fn main() {
                     hold_active = true;
                     holding_flag.store(true, Ordering::SeqCst);
                     if !recording {
+                        session_id += 1;
+                        active_session.store(session_id, Ordering::SeqCst);
+                        chunks_queued_in_session = false;
                         ep = endpoint::EndPointer::new(SILENCE_MS);
                         voice_frames = 0;
                         audio.drop_backlog();
@@ -225,10 +236,12 @@ fn main() {
                     if recording {
                         recording = false;
                         recording_flag.store(false, Ordering::SeqCst);
-                        dictation_hide();
                         utterance.append(&mut buf);
-                        finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep);
-                        finish_recording(&transcriber);
+                        let queued = finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep, session_id);
+                        finish_recording(&transcriber, session_id);
+                        if !queued && !chunks_queued_in_session {
+                            dictation_hide();
+                        }
                     }
                 }
                 HotkeyEvent::Toggle => {
@@ -241,11 +254,16 @@ fn main() {
                         hold_active = false;
                         holding_flag.store(false, Ordering::SeqCst);
                         recording_flag.store(false, Ordering::SeqCst);
-                        dictation_hide();
                         utterance.append(&mut buf);
-                        finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep);
-                        finish_recording(&transcriber);
+                        let queued = finalize(&transcriber, &mut utterance, &mut voice_frames, &mut ep, session_id);
+                        finish_recording(&transcriber, session_id);
+                        if !queued && !chunks_queued_in_session {
+                            dictation_hide();
+                        }
                     } else {
+                        session_id += 1;
+                        active_session.store(session_id, Ordering::SeqCst);
+                        chunks_queued_in_session = false;
                         ep = endpoint::EndPointer::new(SILENCE_MS);
                         voice_frames = 0;
                         audio.drop_backlog();
@@ -277,7 +295,8 @@ fn finalize(
     utterance: &mut Vec<f32>,
     voice_frames: &mut u32,
     ep: &mut endpoint::EndPointer,
-) {
+    session: u64,
+) -> bool {
     *ep = endpoint::EndPointer::new(SILENCE_MS);
     if !worth_transcribing(*voice_frames, utterance.len()) {
         eprintln!(
@@ -287,7 +306,7 @@ fn finalize(
         );
         utterance.clear();
         *voice_frames = 0;
-        return;
+        return false;
     }
     eprintln!(
         "static-dictation: queued {} ms of audio",
@@ -295,17 +314,21 @@ fn finalize(
     );
     dictation_loading();
     if transcriber
-        .send(transcription::Job::Audio(std::mem::take(utterance)))
+        .send(transcription::Job::Audio {
+            samples: std::mem::take(utterance),
+            session,
+        })
         .is_err()
     {
         output::error("transcription worker stopped; restarting dictation");
         std::process::exit(1);
     }
     *voice_frames = 0;
+    true
 }
 
-fn finish_recording(transcriber: &crossbeam_channel::Sender<transcription::Job>) {
-    if transcriber.send(transcription::Job::Finish).is_err() {
+fn finish_recording(transcriber: &crossbeam_channel::Sender<transcription::Job>, session: u64) {
+    if transcriber.send(transcription::Job::Finish(session)).is_err() {
         output::error("transcription worker stopped; restarting dictation");
         std::process::exit(1);
     }

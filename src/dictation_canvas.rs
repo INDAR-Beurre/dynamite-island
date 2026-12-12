@@ -632,9 +632,11 @@ pub fn render_pill(
     }
 }
 
-/// Status shown after recording stops: spinner while Gemini works,
-/// green tick on success, red cross on failure. Draws inside the same
-/// default-size pill; never grows the island.
+/// Status shown during and after dictation:
+/// - `Recording`: live 2x SDF equalizer waveform inside expanded pill
+/// - `Loading`: smooth contraction into a compact status capsule with a 60fps SDF orbital comet spinner
+/// - `Done`: elastic emerald pop + progressive trim-path SDF checkmark
+/// - `Failed`: damped coral micro-shake + progressive dual-stroke SDF cross
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     Recording,
@@ -643,74 +645,760 @@ pub enum Status {
     Failed,
 }
 
-/// Draw a status glyph into the pill canvas. Pure raster code so it can
-/// be unit-tested without a compositor.
+#[inline]
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = clamp01(t);
+    1.0 - (1.0 - t).powi(3)
+}
+
+#[inline]
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = clamp01(t);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+    }
+}
+
+#[inline]
+fn ease_out_back(t: f32) -> f32 {
+    let t = clamp01(t);
+    let c1 = 1.70158f32;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+/// Exact 2D Euclidean distance from point `(px, py)` to segment `(ax, ay)..(bx, by)`.
+#[inline]
+pub fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = bax * bax + bay * bay;
+    let h = if denom > 1e-8 {
+        ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = pax - bax * h;
+    let dy = pay - bay * h;
+    (dx * dx + dy * dy).sqrt()
+}
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+#[inline]
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+    ]
+}
+
+/// Logical pill dimensions `(width, height, radius, x_offset)` for the current dictation phase.
+pub fn pill_geom(
+    collapsed_w: u32,
+    bar_h: u32,
+    status: Status,
+    prev_status: Status,
+    status_elapsed: f32,
+) -> (f32, f32, f32, f32) {
+    let w_rec = (collapsed_w + 53).max(120) as f32;
+    let h_rec = (bar_h + 5).max(30) as f32;
+    let w_cmp = (collapsed_w.max(64)).min(68) as f32;
+    let h_cmp = (bar_h + 3).max(28) as f32;
+    let t = status_elapsed.max(0.0);
+
+    match status {
+        Status::Recording => (w_rec, h_rec, h_rec * 0.5, 0.0),
+        Status::Loading => {
+            let k = if prev_status == Status::Recording {
+                ease_in_out_cubic(t / 0.24)
+            } else {
+                1.0
+            };
+            let w = lerp(w_rec, w_cmp, k);
+            let h = lerp(h_rec, h_cmp, k);
+            (w, h, h * 0.5, 0.0)
+        }
+        Status::Done => {
+            let u = (t / 0.32).clamp(0.0, 1.0);
+            let pop = (std::f32::consts::PI * u).sin() * (-2.4 * u).exp();
+            let w = w_cmp + 5.5 * pop;
+            let h = h_cmp + 2.0 * pop;
+            (w, h, h * 0.5, 0.0)
+        }
+        Status::Failed => {
+            let dx = if t < 0.38 {
+                3.2 * (-10.5 * t).exp() * (46.0 * t).sin()
+            } else {
+                0.0
+            };
+            (w_cmp, h_cmp, h_cmp * 0.5, dx)
+        }
+    }
+}
+
+/// Blend premultiplied BGRA pixel over destination buffer (clipped to canvas).
+#[inline]
+fn blend_premul(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    px: i32,
+    py: i32,
+    rgb: [f32; 3],
+    alpha01: f32,
+) {
+    if px < 0 || py < 0 || px >= bw as i32 || py >= bh as i32 || alpha01 <= 0.001 {
+        return;
+    }
+    let sa = alpha01.clamp(0.0, 1.0);
+    let inv = 1.0 - sa;
+    let i = ((py as u32 * bw + px as u32) * 4) as usize;
+    canvas[i] = (rgb[2] * sa + canvas[i] as f32 * inv).clamp(0.0, 255.0) as u8;
+    canvas[i + 1] = (rgb[1] * sa + canvas[i + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+    canvas[i + 2] = (rgb[0] * sa + canvas[i + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+    let dst_a = canvas[i + 3] as f32 / 255.0;
+    canvas[i + 3] = ((sa + dst_a * inv) * 255.0).clamp(0.0, 255.0) as u8;
+}
+
+/// Composite an interior glyph pixel ONLY inside the capsule's anti-aliased interior
+/// so edge coverage stays pure and never bleeds outside the pill silhouette.
+#[inline]
+fn composite_inside_capsule(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    px: i32,
+    py: i32,
+    rgb: [f32; 3],
+    alpha01: f32,
+    cap_cov: f32,
+) {
+    if cap_cov <= 0.001 || alpha01 <= 0.001 {
+        return;
+    }
+    if px < 0 || py < 0 || px >= bw as i32 || py >= bh as i32 {
+        return;
+    }
+    let sa = (alpha01 * cap_cov).clamp(0.0, 1.0);
+    let inv = 1.0 - sa;
+    let i = ((py as u32 * bw + px as u32) * 4) as usize;
+    canvas[i] = (rgb[2] * sa + canvas[i] as f32 * inv).clamp(0.0, 255.0) as u8;
+    canvas[i + 1] = (rgb[1] * sa + canvas[i + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+    canvas[i + 2] = (rgb[0] * sa + canvas[i + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+}
+
+/// Fallback 1x status glyph painter (used only if a menu morphs directly from Dictation).
 pub fn draw_status(canvas: &mut [u8], w: u32, h: u32, status: Status, t_secs: f32) {
     if w == 0 || h == 0 {
         return;
     }
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.5;
-    let r = (h as f32 * 0.22).max(2.0);
+    let r = (h as f32 * 0.28).max(4.0);
     match status {
         Status::Recording => {}
         Status::Loading => {
-            const SEGMENTS: usize = 12;
-            let phase = (t_secs * 2.6).abs() % SEGMENTS as f32;
-            for i in 0..SEGMENTS {
-                let a = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-                let lead = (phase - i as f32).rem_euclid(SEGMENTS as f32);
-                let ink = (60.0 + 195.0 * (1.0 - lead / SEGMENTS as f32)) as u8;
-                crate::design::disc(
-                    canvas, w, h,
-                    cx + a.cos() * r * 1.55,
-                    cy + a.sin() * r * 1.15,
-                    r * 0.24,
-                    [ink; 3],
-                );
-            }
+            draw_spinner_sdf(canvas, w, h, cx, cy, 1.0, r, t_secs, 1.0, |_, _| 1.0);
         }
         Status::Done => {
-            // Tick: two thick strokes, bright green.
-            let color = [80, 235, 130];
-            for i in 0..9 {
-                let x = cx - r * 0.55 + i as f32 * r * 0.16;
-                let y = cy + r * 0.08 + i as f32 * r * 0.13;
-                crate::design::disc(canvas, w, h, x, y, r * 0.17, color);
-                let x2 = cx - r * 0.02 + i as f32 * r * 0.16;
-                let y2 = cy + r * 0.54 - i as f32 * r * 0.07;
-                crate::design::disc(canvas, w, h, x2, y2, r * 0.17, color);
-            }
+            draw_done_sdf(canvas, w, h, cx, cy, 1.0, r * 1.1, t_secs, 1.0, |_, _| 1.0);
         }
         Status::Failed => {
-            let color = [235, 120, 120];
-            for sign in [-1.0f32, 1.0] {
-                for i in -4..=4 {
-                    let d = i as f32 * r * 0.18 * sign;
-                    crate::design::disc(canvas, w, h, cx + d, cy + d, r * 0.15, color);
-                    crate::design::disc(canvas, w, h, cx + d, cy - d, r * 0.15, color);
+            draw_failed_sdf(canvas, w, h, cx, cy, 1.0, r * 1.1, t_secs, 1.0, |_, _| 1.0);
+        }
+    }
+}
+
+fn draw_spinner_sdf<F: Fn(f32, f32) -> f32>(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    cx_log: f32,
+    cy_log: f32,
+    s: f32,
+    radius_log: f32,
+    t: f32,
+    opacity: f32,
+    cap_cov_fn: F,
+) {
+    if opacity <= 0.004 {
+        return;
+    }
+    let enter = smooth(clamp01((t - 0.02) / 0.16));
+    let scale = 0.62 + 0.38 * ease_out_back(clamp01(t / 0.22));
+    let r = radius_log * scale;
+    let stroke_half = 0.92;
+    let op = opacity * enter;
+    if op <= 0.004 {
+        return;
+    }
+
+    let head = t * 5.2;
+    let span = 2.35 + 1.35 * (t * 2.9).sin();
+    let head_x = cx_log + head.cos() * r;
+    let head_y = cy_log + head.sin() * r;
+    let tail_angle = head - span;
+    let tail_x = cx_log + tail_angle.cos() * r;
+    let tail_y = cy_log + tail_angle.sin() * r;
+
+    let pad = r + stroke_half + 5.5;
+    let x0 = ((cx_log - pad) * s).floor() as i32;
+    let x1 = ((cx_log + pad) * s).ceil() as i32;
+    let y0 = ((cy_log - pad) * s).floor() as i32;
+    let y1 = ((cy_log + pad) * s).ceil() as i32;
+
+    let track_rgb = [255.0, 255.0, 255.0];
+    let tail_rgb = [56.0, 189.0, 248.0];
+    let head_rgb = [240.0, 250.0, 255.0];
+
+    for py in y0.max(0)..y1.min(bh as i32) {
+        let ly = (py as f32 + 0.5) / s;
+        for px in x0.max(0)..x1.min(bw as i32) {
+            let lx = (px as f32 + 0.5) / s;
+            let cap = cap_cov_fn(lx, ly);
+            if cap <= 0.001 {
+                continue;
+            }
+            let dx = lx - cx_log;
+            let dy = ly - cy_log;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let ring_d = (dist - r).abs() - stroke_half;
+            let ring_cov = (0.5 - ring_d * s).clamp(0.0, 1.0);
+
+            // Soft radial glow around the bright comet head.
+            let hdx = lx - head_x;
+            let hdy = ly - head_y;
+            let hd2 = hdx * hdx + hdy * hdy;
+            let glow = (-hd2 / 11.0).exp() * 0.24 * op;
+            if glow > 0.004 {
+                composite_inside_capsule(canvas, bw, bh, px, py, tail_rgb, glow, cap);
+            }
+
+            // Subtle recessed circular track.
+            if ring_cov > 0.001 {
+                composite_inside_capsule(canvas, bw, bh, px, py, track_rgb, ring_cov * 0.11 * op, cap);
+            }
+
+            let theta = dy.atan2(dx);
+            let back = (head - theta).rem_euclid(std::f32::consts::TAU);
+            let head_cap_d = hd2.sqrt() - stroke_half;
+            let tail_cap_d = ((lx - tail_x).powi(2) + (ly - tail_y).powi(2)).sqrt() - stroke_half;
+            let head_cap_cov = (0.5 - head_cap_d * s).clamp(0.0, 1.0);
+            let tail_cap_cov = (0.5 - tail_cap_d * s).clamp(0.0, 1.0);
+
+            let (arc_cov, frac) = if back <= span {
+                let f = 1.0 - (back / span);
+                (ring_cov.max(head_cap_cov), f)
+            } else if head_cap_cov > 0.001 {
+                (head_cap_cov, 1.0)
+            } else if tail_cap_cov > 0.001 {
+                (tail_cap_cov, 0.0)
+            } else {
+                (0.0, 0.0)
+            };
+
+            if arc_cov > 0.001 {
+                let intensity = 0.18 + 0.82 * frac.powf(1.35);
+                let rgb = lerp3(tail_rgb, head_rgb, frac.powf(0.85));
+                composite_inside_capsule(canvas, bw, bh, px, py, rgb, arc_cov * intensity * op, cap);
+            }
+        }
+    }
+}
+
+fn draw_done_sdf<F: Fn(f32, f32) -> f32>(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    cx_log: f32,
+    cy_log: f32,
+    s: f32,
+    scale_r: f32,
+    t: f32,
+    opacity: f32,
+    cap_cov_fn: F,
+) {
+    if opacity <= 0.004 {
+        return;
+    }
+    let pop = 0.82 + 0.18 * ease_out_back(clamp01(t / 0.24));
+    let draw_p = ease_out_cubic(clamp01((t - 0.02) / 0.25));
+    let p1 = clamp01(draw_p / 0.40);
+    let p2 = clamp01((draw_p - 0.40) / 0.60);
+
+    let u = scale_r / 8.0;
+    let a = (cx_log - 3.9 * u * pop, cy_log + 0.2 * u * pop);
+    let b = (cx_log - 1.0 * u * pop, cy_log + 3.1 * u * pop);
+    let c = (cx_log + 4.4 * u * pop, cy_log - 2.7 * u * pop);
+    let b_cur = (lerp(a.0, b.0, p1), lerp(a.1, b.1, p1));
+    let c_cur = (lerp(b.0, c.0, p2), lerp(b.1, c.1, p2));
+
+    let ring_r = 8.8 * u * pop;
+    let ring_w = 0.62 * u;
+    let stroke_half = 0.96 * u;
+    let aura_alpha = (0.34 - 0.14 * clamp01(t / 0.55)) * opacity;
+    let ring_alpha = 0.36 * smooth(clamp01(t / 0.14)) * opacity;
+
+    let aura_rgb = [52.0, 211.0, 153.0];
+    let tick_rgb = [74.0, 222.0, 128.0];
+    let core_rgb = [187.0, 247.0, 208.0];
+
+    let pad = ring_r + 6.0;
+    let x0 = ((cx_log - pad) * s).floor() as i32;
+    let x1 = ((cx_log + pad) * s).ceil() as i32;
+    let y0 = ((cy_log - pad) * s).floor() as i32;
+    let y1 = ((cy_log + pad) * s).ceil() as i32;
+
+    for py in y0.max(0)..y1.min(bh as i32) {
+        let ly = (py as f32 + 0.5) / s;
+        for px in x0.max(0)..x1.min(bw as i32) {
+            let lx = (px as f32 + 0.5) / s;
+            let cap = cap_cov_fn(lx, ly);
+            if cap <= 0.001 {
+                continue;
+            }
+            let dx = lx - cx_log;
+            let dy = ly - cy_log;
+            let r2 = dx * dx + dy * dy;
+            let aura = (-r2 / (48.0 * u * u)).exp() * aura_alpha;
+            if aura > 0.004 {
+                composite_inside_capsule(canvas, bw, bh, px, py, aura_rgb, aura, cap);
+            }
+            let ring_d = (r2.sqrt() - ring_r).abs() - ring_w;
+            let ring_cov = (0.5 - ring_d * s).clamp(0.0, 1.0);
+            if ring_cov > 0.001 && ring_alpha > 0.004 {
+                composite_inside_capsule(canvas, bw, bh, px, py, tick_rgb, ring_cov * ring_alpha, cap);
+            }
+            if draw_p > 0.0 {
+                let mut d = sd_segment(lx, ly, a.0, a.1, b_cur.0, b_cur.1);
+                if p2 > 0.0 {
+                    d = d.min(sd_segment(lx, ly, b.0, b.1, c_cur.0, c_cur.1));
+                }
+                let sd = d - stroke_half;
+                let cov = (0.5 - sd * s).clamp(0.0, 1.0);
+                if cov > 0.001 {
+                    let core = clamp01((-sd) / stroke_half);
+                    let rgb = lerp3(tick_rgb, core_rgb, core * 0.45);
+                    composite_inside_capsule(canvas, bw, bh, px, py, rgb, cov * opacity, cap);
                 }
             }
         }
     }
 }
 
+fn draw_failed_sdf<F: Fn(f32, f32) -> f32>(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    cx_log: f32,
+    cy_log: f32,
+    s: f32,
+    scale_r: f32,
+    t: f32,
+    opacity: f32,
+    cap_cov_fn: F,
+) {
+    if opacity <= 0.004 {
+        return;
+    }
+    let p1 = ease_out_cubic(clamp01(t / 0.13));
+    let p2 = ease_out_cubic(clamp01((t - 0.10) / 0.13));
+    let u = scale_r / 8.0;
+    let e = 3.2 * u;
+
+    let a1 = (cx_log - e, cy_log - e);
+    let b1 = (cx_log + e, cy_log + e);
+    let b1_cur = (lerp(a1.0, b1.0, p1), lerp(a1.1, b1.1, p1));
+
+    let a2 = (cx_log + e, cy_log - e);
+    let b2 = (cx_log - e, cy_log + e);
+    let b2_cur = (lerp(a2.0, b2.0, p2), lerp(a2.1, b2.1, p2));
+
+    let ring_r = 8.8 * u;
+    let ring_w = 0.62 * u;
+    let stroke_half = 0.94 * u;
+    let aura_alpha = (0.36 - 0.14 * clamp01(t / 0.55)) * opacity;
+    let ring_alpha = 0.36 * smooth(clamp01(t / 0.14)) * opacity;
+
+    let aura_rgb = [239.0, 68.0, 68.0];
+    let cross_rgb = [248.0, 113.0, 113.0];
+    let core_rgb = [254.0, 202.0, 202.0];
+
+    let pad = ring_r + 6.0;
+    let x0 = ((cx_log - pad) * s).floor() as i32;
+    let x1 = ((cx_log + pad) * s).ceil() as i32;
+    let y0 = ((cy_log - pad) * s).floor() as i32;
+    let y1 = ((cy_log + pad) * s).ceil() as i32;
+
+    for py in y0.max(0)..y1.min(bh as i32) {
+        let ly = (py as f32 + 0.5) / s;
+        for px in x0.max(0)..x1.min(bw as i32) {
+            let lx = (px as f32 + 0.5) / s;
+            let cap = cap_cov_fn(lx, ly);
+            if cap <= 0.001 {
+                continue;
+            }
+            let dx = lx - cx_log;
+            let dy = ly - cy_log;
+            let r2 = dx * dx + dy * dy;
+            let aura = (-r2 / (48.0 * u * u)).exp() * aura_alpha;
+            if aura > 0.004 {
+                composite_inside_capsule(canvas, bw, bh, px, py, aura_rgb, aura, cap);
+            }
+            let ring_d = (r2.sqrt() - ring_r).abs() - ring_w;
+            let ring_cov = (0.5 - ring_d * s).clamp(0.0, 1.0);
+            if ring_cov > 0.001 && ring_alpha > 0.004 {
+                composite_inside_capsule(canvas, bw, bh, px, py, cross_rgb, ring_cov * ring_alpha, cap);
+            }
+            let mut d = f32::INFINITY;
+            if p1 > 0.0 {
+                d = d.min(sd_segment(lx, ly, a1.0, a1.1, b1_cur.0, b1_cur.1));
+            }
+            if p2 > 0.0 {
+                d = d.min(sd_segment(lx, ly, a2.0, a2.1, b2_cur.0, b2_cur.1));
+            }
+            let sd = d - stroke_half;
+            let cov = (0.5 - sd * s).clamp(0.0, 1.0);
+            if cov > 0.001 {
+                let core = clamp01((-sd) / stroke_half);
+                let rgb = lerp3(cross_rgb, core_rgb, core * 0.40);
+                composite_inside_capsule(canvas, bw, bh, px, py, rgb, cov * opacity, cap);
+            }
+        }
+    }
+}
+
+/// Render the full Dynamic Island dictation capsule at `RENDER_SCALE` (2x) straight
+/// into the SHM buffer: drop shadow, pure obsidian SDF body, top-lit subtle glass
+/// rim with semantic breath, 21-bar SDF waveform + bloom, 60fps orbital spinner,
+/// progressive emerald checkmark, or shaken coral cross.
+#[allow(clippy::too_many_arguments)]
+pub fn render_dictation_2x(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    s: f32,
+    cx_log: f32,
+    oy_log: f32,
+    fw_log: f32,
+    fh_log: f32,
+    fr_log: f32,
+    wave: &Wave,
+    status: Status,
+    prev_status: Status,
+    status_elapsed: f32,
+    session_elapsed: f32,
+    content_opacity: f32,
+) {
+    if bw == 0 || bh == 0 || fw_log <= 1.0 || fh_log <= 1.0 {
+        return;
+    }
+    let ox = cx_log - fw_log * 0.5;
+    let oy = oy_log;
+    let cy_log = oy_log + fh_log * 0.5;
+    let hw = fw_log * 0.5;
+    let hh = fh_log * 0.5;
+    let rad = fr_log.min(hw).min(hh);
+
+    // 1. Soft ambient drop shadow below the capsule.
+    {
+        let pad = 5.2;
+        let sx0 = ((ox - pad) * s).floor() as i32;
+        let sx1 = ((ox + fw_log + pad) * s).ceil() as i32;
+        let sy0 = ((oy - pad + 1.5) * s).floor() as i32;
+        let sy1 = ((oy + fh_log + pad + 1.5) * s).ceil() as i32;
+        for py in sy0.max(0)..sy1.min(bh as i32) {
+            let ly = (py as f32 + 0.5) / s - (oy + 1.5);
+            for px in sx0.max(0)..sx1.min(bw as i32) {
+                let lx = (px as f32 + 0.5) / s - ox;
+                let d = crate::design::sdf(lx, ly, fw_log, fh_log, rad);
+                if d <= 0.0 || d > 5.0 {
+                    continue;
+                }
+                let u = 1.0 - (d / 5.0);
+                let sa = u * u * 0.36;
+                if sa > 0.004 {
+                    blend_premul(canvas, bw, bh, px, py, [0.0, 0.0, 0.0], sa);
+                }
+            }
+        }
+    }
+
+    // 2. Semantic rim color & breath.
+    let peak_v = wave.levels.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0);
+    let base_rim = [36.0, 38.0, 42.0];
+    let (sem_rgb, sem_mix) = match status {
+        Status::Recording => ([72.0, 198.0, 244.0], (0.06 + 0.24 * peak_v) * content_opacity),
+        Status::Loading => ([72.0, 198.0, 244.0], (0.12 + 0.06 * (status_elapsed * 4.0).sin()) * content_opacity),
+        Status::Done => ([74.0, 222.0, 128.0], (0.48 * (-status_elapsed * 2.2).exp()).max(0.14) * content_opacity),
+        Status::Failed => ([248.0, 113.0, 113.0], (0.52 * (-status_elapsed * 2.2).exp()).max(0.16) * content_opacity),
+    };
+    let rim_rgb = lerp3(base_rim, sem_rgb, sem_mix.clamp(0.0, 1.0));
+
+    // 3. Pure obsidian capsule body + 2x SDF anti-aliased edge + top-lit hairline rim.
+    let cx0 = ((ox - 1.5) * s).floor() as i32;
+    let cx1 = ((ox + fw_log + 1.5) * s).ceil() as i32;
+    let cy0 = ((oy - 1.5) * s).floor() as i32;
+    let cy1 = ((oy + fh_log + 1.5) * s).ceil() as i32;
+
+    for py in cy0.max(0)..cy1.min(bh as i32) {
+        let ly = (py as f32 + 0.5) / s - oy;
+        let top_sheen = (1.0 - (ly / fh_log).clamp(0.0, 1.0)).powi(2) * 8.0;
+        for px in cx0.max(0)..cx1.min(bw as i32) {
+            let lx = (px as f32 + 0.5) / s - ox;
+            let d = crate::design::sdf(lx, ly, fw_log, fh_log, rad);
+            let cov = (0.5 - d * s).clamp(0.0, 1.0);
+            if cov <= 0.001 {
+                continue;
+            }
+            let i = ((py as u32 * bw + px as u32) * 4) as usize;
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+
+            // Hairline rim inside [-0.95, 0.25] logical px.
+            if d <= 0.25 && d >= -0.95 {
+                let e = (-d).max(0.0);
+                let band = 1.0 - smooth(clamp01((e - 0.35) / 0.60));
+                let rim_a = 0.88 * band;
+                r = (rim_rgb[0] + top_sheen) * rim_a;
+                g = (rim_rgb[1] + top_sheen) * rim_a;
+                b = (rim_rgb[2] + top_sheen) * rim_a;
+            }
+
+            if cov >= 0.999 {
+                canvas[i] = b.clamp(0.0, 255.0) as u8;
+                canvas[i + 1] = g.clamp(0.0, 255.0) as u8;
+                canvas[i + 2] = r.clamp(0.0, 255.0) as u8;
+                canvas[i + 3] = 255;
+            } else {
+                let inv = 1.0 - cov;
+                canvas[i] = (b * cov + canvas[i] as f32 * inv).clamp(0.0, 255.0) as u8;
+                canvas[i + 1] = (g * cov + canvas[i + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+                canvas[i + 2] = (r * cov + canvas[i + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+                let dst_a = canvas[i + 3] as f32 / 255.0;
+                canvas[i + 3] = ((cov + dst_a * inv) * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    let cap_cov_fn = |lx_stage: f32, ly_stage: f32| -> f32 {
+        let d = crate::design::sdf(lx_stage - ox, ly_stage - oy, fw_log, fh_log, rad);
+        (0.5 - (d + 0.35) * s).clamp(0.0, 1.0)
+    };
+
+    if content_opacity <= 0.004 {
+        return;
+    }
+
+    // 4. Waveform (Recording, plus smooth 0..0.15s damp-out when transitioning to Loading).
+    let wave_fade = match status {
+        Status::Recording => 1.0,
+        Status::Loading if prev_status == Status::Recording => {
+            1.0 - smooth(clamp01(status_elapsed / 0.15))
+        }
+        _ => 0.0,
+    };
+    if wave_fade > 0.004 {
+        const N_BARS: usize = 21;
+        let span = (fw_log * 0.72).max(20.0);
+        let pitch = span / N_BARS as f32;
+        let bar_r = (pitch * 0.25).clamp(0.75, 1.15);
+        let max_half_h = (hh * 0.48).max(bar_r + 1.0);
+        let bloom_rgb = [56.0, 189.0, 248.0];
+        let quiet_rgb = [142.0, 202.0, 228.0];
+        let bright_rgb = [245.0, 252.0, 255.0];
+
+        struct Bar2x {
+            cx: f32,
+            r: f32,
+            seg: f32,
+            rgb: [f32; 3],
+            alpha: f32,
+            glow: f32,
+        }
+        let bars_2x: [Bar2x; N_BARS] = std::array::from_fn(|idx| {
+            let offset = idx as f32 - (N_BARS as f32 - 1.0) * 0.5;
+            let dist_norm = (offset / ((N_BARS as f32 - 1.0) * 0.5)).abs();
+            let pos = (idx as f32 * 26.0 / (N_BARS - 1) as f32).round() as usize;
+            let raw_v = wave.levels[pos].clamp(0.0, 1.0);
+            let env = 0.42 + 0.58 * (-dist_norm * dist_norm * 2.1).exp();
+            let idle = 0.07 + 0.055 * (session_elapsed * 4.4 - offset * 0.54).sin();
+            let enter = if session_elapsed < 0.25 {
+                ease_out_cubic(clamp01((session_elapsed - dist_norm * 0.07) / 0.16))
+            } else {
+                1.0
+            };
+            let v = raw_v.powf(0.72);
+            let damp = if status == Status::Loading {
+                1.0 - smooth(clamp01(status_elapsed / 0.14))
+            } else {
+                1.0
+            };
+            let amp = (idle.max(0.11 + 0.89 * v)) * env * enter * damp;
+            let half_h = (bar_r + (max_half_h - bar_r) * amp).clamp(bar_r, max_half_h);
+            let r = bar_r.min(half_h);
+            let seg = (half_h - r).max(0.0);
+            let hot = clamp01((v * env - 0.18) / 0.65);
+            let rgb = lerp3(quiet_rgb, bright_rgb, hot * 0.92 + 0.08 * (1.0 - dist_norm));
+            let alpha = (0.70 + 0.30 * hot) * content_opacity * wave_fade;
+            let glow = smooth(clamp01((v * env - 0.22) / 0.65)) * content_opacity * wave_fade;
+            Bar2x {
+                cx: cx_log + offset * pitch,
+                r,
+                seg,
+                rgb,
+                alpha,
+                glow,
+            }
+        });
+
+        let wx0 = ((cx_log - span * 0.5 - 6.0) * s).floor() as i32;
+        let wx1 = ((cx_log + span * 0.5 + 6.0) * s).ceil() as i32;
+        let wy0 = ((oy + 1.0) * s).floor() as i32;
+        let wy1 = ((oy + fh_log - 1.0) * s).ceil() as i32;
+
+        for py in wy0.max(0)..wy1.min(bh as i32) {
+            let ly = (py as f32 + 0.5) / s;
+            for px in wx0.max(0)..wx1.min(bw as i32) {
+                let lx = (px as f32 + 0.5) / s;
+                let cap = cap_cov_fn(lx, ly);
+                if cap <= 0.001 {
+                    continue;
+                }
+                let mut best_glow = 0.0f32;
+                let mut best_cov = 0.0f32;
+                let mut best_rgb = quiet_rgb;
+                let mut best_alpha = 0.0f32;
+                for bar in &bars_2x {
+                    let dx = (lx - bar.cx).abs();
+                    if dx > bar.r + 5.0 {
+                        continue;
+                    }
+                    let d = sd_capsule(lx, ly, bar.cx, cy_log, bar.seg, bar.r);
+                    if bar.glow > 0.01 && d > 0.0 && d < 5.0 {
+                        let g = (-d * d / 6.5).exp() * bar.glow * 0.22;
+                        if g > best_glow {
+                            best_glow = g;
+                        }
+                    }
+                    let cov = (0.5 - d * s).clamp(0.0, 1.0);
+                    if cov > best_cov {
+                        best_cov = cov;
+                        best_rgb = bar.rgb;
+                        best_alpha = bar.alpha;
+                    }
+                }
+                if best_glow > 0.004 {
+                    composite_inside_capsule(canvas, bw, bh, px, py, bloom_rgb, best_glow, cap);
+                }
+                if best_cov > 0.001 {
+                    composite_inside_capsule(canvas, bw, bh, px, py, best_rgb, best_cov * best_alpha, cap);
+                }
+            }
+        }
+    }
+
+    // 5. Status glyphs (Loading / Done / Failed).
+    match status {
+        Status::Recording => {}
+        Status::Loading => {
+            let spinner_op = if prev_status == Status::Recording {
+                smooth(clamp01((status_elapsed - 0.04) / 0.15)) * content_opacity
+            } else {
+                content_opacity
+            };
+            draw_spinner_sdf(
+                canvas,
+                bw,
+                bh,
+                cx_log,
+                cy_log,
+                s,
+                6.8,
+                status_elapsed,
+                spinner_op,
+                cap_cov_fn,
+            );
+        }
+        Status::Done => {
+            draw_done_sdf(
+                canvas,
+                bw,
+                bh,
+                cx_log,
+                cy_log,
+                s,
+                8.0,
+                status_elapsed,
+                content_opacity,
+                cap_cov_fn,
+            );
+        }
+        Status::Failed => {
+            draw_failed_sdf(
+                canvas,
+                bw,
+                bh,
+                cx_log,
+                cy_log,
+                s,
+                8.0,
+                status_elapsed,
+                content_opacity,
+                cap_cov_fn,
+            );
+        }
+    }
+}
+
 pub struct Wave {
+    target: [f32; 27],
     levels: [f32; 27],
     age: f32,
 }
 
 impl Wave {
     pub const fn new() -> Self {
-        Self { levels: [0.0; 27], age: 0.0 }
+        Self {
+            target: [0.0; 27],
+            levels: [0.0; 27],
+            age: 0.0,
+        }
     }
 
     pub fn push(&mut self, values: [f32; 27]) {
         self.age += 0.03;
-        for (level, sample) in self.levels.iter_mut().zip(values) {
-            let target = if sample.is_finite() { sample.clamp(0.0, 1.0) } else { 0.0 };
+        for (slot, sample) in self.target.iter_mut().zip(values) {
+            *slot = if sample.is_finite() { sample.clamp(0.0, 1.0) } else { 0.0 };
+        }
+        for (level, &target) in self.levels.iter_mut().zip(self.target.iter()) {
             let response = if target > *level { 0.72 } else { 0.29 };
             *level += (target - *level) * response;
+        }
+    }
+
+    /// Advance smoothing smoothly at arbitrary 60fps dt (seconds).
+    pub fn tick(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, 0.05);
+        if dt <= 0.0 {
+            return;
+        }
+        self.age += dt;
+        let attack = 1.0 - (-dt * 28.0).exp();
+        let release = 1.0 - (-dt * 11.0).exp();
+        for (level, &target) in self.levels.iter_mut().zip(self.target.iter()) {
+            let k = if target > *level { attack } else { release };
+            *level += (target - *level) * k;
         }
     }
 
@@ -742,20 +1430,36 @@ impl Wave {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn wave_stays_inside_clock_pill() {
+    fn dictation_pill_expands_smoothly_and_renders_2x_statuses() {
         let state = crate::IslandState::Dictation;
-        assert_eq!(state.size(), crate::IslandState::Collapsed.size());
-        assert_eq!(state.radius(), crate::IslandState::Collapsed.radius());
+        let (dw, dh) = state.size();
+        let (cw, ch) = crate::IslandState::Collapsed.size();
+        assert!(dw > cw && dh > ch, "dictation pill should expand beyond collapsed pill");
         let mut wave = super::Wave::new();
-        for _ in 0..20 { wave.push([1.0; 27]); }
-        let mut pixels = vec![0; 200 * 80 * 4];
-        wave.draw(&mut pixels, 200, 80, 24, 16, 152, 48);
-        assert!(pixels.iter().any(|byte| *byte > 0));
-        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
-            if pixel[3] != 0 {
-                assert!((24..176).contains(&(index % 200)));
-                assert!((16..64).contains(&(index / 200)));
-            }
+        for _ in 0..10 {
+            wave.push([0.8; 27]);
+        }
+        wave.tick(0.016);
+        let bw = 320u32;
+        let bh = 100u32;
+        for (status, prev) in [
+            (Status::Recording, Status::Recording),
+            (Status::Loading, Status::Recording),
+            (Status::Done, Status::Loading),
+            (Status::Failed, Status::Loading),
+        ] {
+            let (fw, fh, fr, dx) = pill_geom(cw, ch, status, prev, 0.18);
+            let mut canvas = vec![0u8; (bw * bh * 4) as usize];
+            render_dictation_2x(
+                &mut canvas, bw, bh, 2.0, 80.0 + dx, 3.0, fw, fh, fr,
+                &wave, status, prev, 0.18, 0.35, 1.0,
+            );
+            assert!(
+                canvas.iter().any(|&b| b > 0),
+                "{status:?} produced blank 2x canvas"
+            );
+            assert_eq!(canvas[3], 0);
+            assert_eq!(canvas[((bh - 1) * bw * 4 + 3) as usize], 0);
         }
     }
 

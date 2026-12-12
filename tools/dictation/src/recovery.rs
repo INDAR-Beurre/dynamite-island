@@ -143,6 +143,10 @@ impl Recording {
             .status();
     }
 
+    pub fn discard_empty(self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+
     pub fn delivered(self) {
         if let Err(error) = private_write(
             &state_directory().join("last-transcript.txt"),
