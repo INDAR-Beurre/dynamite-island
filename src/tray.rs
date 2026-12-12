@@ -1199,7 +1199,38 @@ fn draw_placeholder_disc(
 /// coverage, and one near-white ink is laid over the background. The
 /// tray glyph then matches the clock's monochrome treatment instead of
 /// introducing a second, painted look.
-fn blit_rgba_flat(
+/// Hover state for the open TrayMenu panel (row index, -1 = none).
+static MENU_HOVER_ROW: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+pub fn set_menu_hover_row(row: Option<usize>) {
+    MENU_HOVER_ROW.store(
+        row.map(|r| r as i32).unwrap_or(-1),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+fn menu_hover_row() -> Option<usize> {
+    let v = MENU_HOVER_ROW.load(std::sync::atomic::Ordering::Relaxed);
+    if v >= 0 { Some(v as usize) } else { None }
+}
+
+/// Hit-test a panel-local point and return the visual row index (for hover highlight).
+pub fn menu_row_index_at(px: f32, py: f32) -> Option<usize> {
+    let m = tray_menu().read().unwrap();
+    for (i, row) in m.rows.iter().enumerate() {
+        let (x, y, w, h) = (10.0, 44.0 + i as f32 * 28.0, 404.0 - 20.0, 28.0);
+        if row.enabled && !row.separator && px >= x && px < x + w && py >= y && py < y + h {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Alpha-weighted monochrome composite of a square RGBA icon at device
+/// resolution, clipped to `clip_x_min` so the tray capsule emerges smoothly
+/// from behind the right edge of the clock pill.
+#[allow(clippy::too_many_arguments)]
+fn blit_rgba_flat_clipped(
     canvas: &mut [u8],
     bw: u32,
     bh: u32,
@@ -1207,9 +1238,11 @@ fn blit_rgba_flat(
     y0: i32,
     rgba: &[u8],
     n: usize,
+    clip_x_min: i32,
+    op: f32,
+    ink: [u8; 3],
 ) {
-    const INK: (f32, f32, f32) = (232.0, 234.0, 237.0);
-    if rgba.len() < n * n * 4 {
+    if rgba.len() < n * n * 4 || op <= 0.004 {
         return;
     }
     for sy in 0..n as i32 {
@@ -1219,59 +1252,73 @@ fn blit_rgba_flat(
         }
         for sx in 0..n as i32 {
             let x = x0 + sx;
-            if x < 0 || x >= bw as i32 {
+            if x < clip_x_min || x < 0 || x >= bw as i32 {
                 continue;
             }
             let si = (sy as usize * n + sx as usize) * 4;
-            let sa = rgba[si + 3] as f32 / 255.0;
-            if sa <= 0.0 {
+            let sa = (rgba[si + 3] as f32 / 255.0) * op;
+            if sa <= 0.004 {
                 continue;
             }
             let i = ((y as u32 * bw + x as u32) * 4) as usize;
             let inv = 1.0 - sa;
-            canvas[i] = (INK.2 * sa + canvas[i] as f32 * inv) as u8;
-            canvas[i + 1] = (INK.1 * sa + canvas[i + 1] as f32 * inv) as u8;
-            canvas[i + 2] = (INK.0 * sa + canvas[i + 2] as f32 * inv) as u8;
-            canvas[i + 3] = 255;
+            canvas[i] = (ink[2] as f32 * sa + canvas[i] as f32 * inv).clamp(0.0, 255.0) as u8;
+            canvas[i + 1] = (ink[1] as f32 * sa + canvas[i + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+            canvas[i + 2] = (ink[0] as f32 * sa + canvas[i + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+            canvas[i + 3] = ((sa + canvas[i + 3] as f32 / 255.0 * inv) * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
 }
 
-/// 16 px theme icon scaled to device resolution by nearest sample —
-/// only used when a theme lookup (not a native IconPixmap) supplied
-/// the icon.
-fn blit_rgba16_scaled(canvas: &mut [u8], bw: u32, bh: u32, x0: i32, y0: i32, rgba: &[u8], s: f32) {
-    if rgba.len() < 16 * 16 * 4 {
+/// 16 px theme icon scaled to device resolution, clipped & faded.
+#[allow(clippy::too_many_arguments)]
+fn blit_rgba16_scaled_clipped(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    x0: i32,
+    y0: i32,
+    rgba: &[u8],
+    s: f32,
+    clip_x_min: i32,
+    op: f32,
+    ink: [u8; 3],
+) {
+    if rgba.len() < 16 * 16 * 4 || op <= 0.004 {
         return;
     }
     let n = (16.0 * s).round() as i32;
     for dy in 0..n {
+        let y = y0 + dy;
+        if y < 0 || y >= bh as i32 {
+            continue;
+        }
+        let sy = ((dy as f32 / s) as usize).min(15);
         for dx in 0..n {
-            let sx = ((dx as f32 / s) as usize).min(15);
-            let sy = ((dy as f32 / s) as usize).min(15);
-            let si = (sy * 16 + sx) * 4;
-            let sa = rgba[si + 3] as f32 / 255.0;
-            if sa <= 0.0 {
+            let x = x0 + dx;
+            if x < clip_x_min || x < 0 || x >= bw as i32 {
                 continue;
             }
-            let x = x0 + dx;
-            let y = y0 + dy;
-            if x < 0 || y < 0 || x >= bw as i32 || y >= bh as i32 {
+            let sx = ((dx as f32 / s) as usize).min(15);
+            let si = (sy * 16 + sx) * 4;
+            let sa = (rgba[si + 3] as f32 / 255.0) * op;
+            if sa <= 0.004 {
                 continue;
             }
             let i = ((y as u32 * bw + x as u32) * 4) as usize;
             let inv = 1.0 - sa;
-            canvas[i] = (232.0 * sa + canvas[i] as f32 * inv) as u8;
-            canvas[i + 1] = (234.0 * sa + canvas[i + 1] as f32 * inv) as u8;
-            canvas[i + 2] = (237.0 * sa + canvas[i + 2] as f32 * inv) as u8;
-            canvas[i + 3] = 255;
+            canvas[i] = (ink[2] as f32 * sa + canvas[i] as f32 * inv).clamp(0.0, 255.0) as u8;
+            canvas[i + 1] = (ink[1] as f32 * sa + canvas[i + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+            canvas[i + 2] = (ink[0] as f32 * sa + canvas[i + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+            canvas[i + 3] = ((sa + canvas[i + 3] as f32 / 255.0 * inv) * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
 }
 
-/// Placeholder at device resolution: flat Ø16 disc (no shadow, no rim)
-/// with the item's initial, same treatment as the workspace numbers.
-fn draw_placeholder_disc_scaled(
+/// Sleek obsidian monogram badge for apps whose SNI icon is a solid square tile
+/// or missing, rendered at device resolution with subtle top-lit rim.
+#[allow(clippy::too_many_arguments)]
+fn draw_placeholder_disc_scaled_clipped(
     canvas: &mut [u8],
     bw: u32,
     bh: u32,
@@ -1280,31 +1327,52 @@ fn draw_placeholder_disc_scaled(
     font: &fontdue::Font,
     label: &str,
     s: f32,
+    clip_x_min: i32,
+    op: f32,
+    hovered: bool,
 ) {
-    let r = 8.0 * s;
-    let (fr, fg, fb) = (28u8, 30u8, 34u8);
-    let x0 = ((cx - r - 1.0).floor() as i32).max(0);
+    if op <= 0.004 {
+        return;
+    }
+    let r = 7.5 * s;
+    let (top, bot) = if hovered {
+        ([40u8, 40, 40], [40u8, 40, 40])
+    } else {
+        ([26u8, 26, 26], [26u8, 26, 26])
+    };
+    let x0 = ((cx - r - 1.0).floor() as i32).max(clip_x_min).max(0);
     let x1 = ((cx + r + 1.0).ceil() as i32).min(bw as i32);
     let y0 = ((cy - r - 1.0).floor() as i32).max(0);
     let y1 = ((cy + r + 1.0).ceil() as i32).min(bh as i32);
     for y in y0..y1 {
+        let ny = ((y as f32 + 0.5 - cy) / r.max(1.0)).clamp(-1.0, 1.0);
+        let t = (ny * 0.5 + 0.5).clamp(0.0, 1.0);
+        let fr = top[0] as f32 + (bot[0] as f32 - top[0] as f32) * t;
+        let fg = top[1] as f32 + (bot[1] as f32 - top[1] as f32) * t;
+        let fb = top[2] as f32 + (bot[2] as f32 - top[2] as f32) * t;
+        let rim_lit = (0.35 + 0.65 * (0.5 - 0.5 * ny)).clamp(0.0, 1.0);
         for x in x0..x1 {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
-            let a = (r + 0.5 - d).clamp(0.0, 1.0);
-            if a <= 0.0 {
+            let dist = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            let a = (r + 0.5 - dist).clamp(0.0, 1.0) * op;
+            if a <= 0.004 {
                 continue;
             }
+            let e = (r - dist).max(0.0);
+            let _ = (e, rim_lit); let rim = 0.0f32;
+            let pr = (fr * (1.0 - rim) + 230.0 * rim).clamp(0.0, 255.0);
+            let pg = (fg * (1.0 - rim) + 238.0 * rim).clamp(0.0, 255.0);
+            let pb = (fb * (1.0 - rim) + 255.0 * rim).clamp(0.0, 255.0);
             let i = ((y as u32 * bw + x as u32) * 4) as usize;
             let inv = 1.0 - a;
-            canvas[i] = (fb as f32 * a + canvas[i] as f32 * inv) as u8;
-            canvas[i + 1] = (fg as f32 * a + canvas[i + 1] as f32 * inv) as u8;
-            canvas[i + 2] = (fr as f32 * a + canvas[i + 2] as f32 * inv) as u8;
-            canvas[i + 3] = ((a + canvas[i + 3] as f32 / 255.0 * inv) * 255.0) as u8;
+            canvas[i] = (pb * a + canvas[i] as f32 * inv) as u8;
+            canvas[i + 1] = (pg * a + canvas[i + 1] as f32 * inv) as u8;
+            canvas[i + 2] = (pr * a + canvas[i + 2] as f32 * inv) as u8;
+            canvas[i + 3] = ((a + canvas[i + 3] as f32 / 255.0 * inv) * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
     let initial: String = label.chars().next().unwrap_or('?').to_uppercase().collect();
-    let row = crate::layout_text(font, &initial, 11.0 * s);
+    let row = crate::layout_text(font, &initial, 9.5 * s);
     let baseline = cy - row.height / 2.0 + row.ascent;
     let mut pen = cx - row.width / 2.0;
     for (gm, cov) in &row.glyphs {
@@ -1313,80 +1381,202 @@ fn draw_placeholder_disc_scaled(
         for gy in 0..gm.height as i32 {
             for gx in 0..gm.width as i32 {
                 let (px_x, px_y) = (gx0 + gx, gy0 + gy);
-                if px_x < 0 || px_y < 0 || px_x >= bw as i32 || px_y >= bh as i32 {
+                if px_x < clip_x_min || px_x < 0 || px_y < 0 || px_x >= bw as i32 || px_y >= bh as i32 {
                     continue;
                 }
-                let cc = cov[(gy as usize) * gm.width + gx as usize] as f32 / 255.0;
-                if cc <= 0.0 {
+                let cc = (cov[(gy as usize) * gm.width + gx as usize] as f32 / 255.0) * op;
+                if cc <= 0.004 {
                     continue;
                 }
                 let i = ((px_y as u32 * bw + px_x as u32) * 4) as usize;
                 let inv = 1.0 - cc;
-                canvas[i] = (237.0 * cc + canvas[i] as f32 * inv) as u8;
-                canvas[i + 1] = (234.0 * cc + canvas[i + 1] as f32 * inv) as u8;
-                canvas[i + 2] = (232.0 * cc + canvas[i + 2] as f32 * inv) as u8;
-                canvas[i + 3] = 255;
+                canvas[i] = (252.0 * cc + canvas[i] as f32 * inv) as u8;
+                canvas[i + 1] = (246.0 * cc + canvas[i + 1] as f32 * inv) as u8;
+                canvas[i + 2] = (242.0 * cc + canvas[i + 2] as f32 * inv) as u8;
+                canvas[i + 3] = ((cc + canvas[i + 3] as f32 / 255.0 * inv) * 255.0).clamp(0.0, 255.0) as u8;
             }
         }
         pen += gm.advance_width;
     }
 }
 
-/// Device-resolution tray cluster for the settled top row (F-G): the
-/// same centres as draw_tray_cluster_stage, at `scale` device px per
-/// logical px, with the native 32x32 IconPixmap when available.
-pub fn draw_tray_cluster_2x(canvas: &mut [u8], bw: u32, bh: u32, font: &fontdue::Font, scale: f32) {
-    with_items(|items| {
-    if items.is_empty() {
+/// Device-resolution Obsidian Precision Glass tray companion capsule for the
+/// settled top row: emerges smoothly from behind the right edge of the clock
+/// pill ONLY while hovered (`pop` 0..1), with matching obsidian glass body,
+/// subtle drop shadow, top-lit pearl rim, and per-icon hover halo.
+pub fn draw_tray_cluster_2x(
+    canvas: &mut [u8],
+    bw: u32,
+    bh: u32,
+    font: &fontdue::Font,
+    scale: f32,
+    pop: f32,
+    hover_idx: Option<usize>,
+) {
+    if pop <= 0.004 {
         return;
     }
-    for (i, (cx, cy)) in crate::tray_icon_centres(items.len()).iter().enumerate() {
-        let it = &items[i];
-        let (dcx, dcy) = (cx * scale, cy * scale);
-        let (x0, y0) = (
-            (cx - 8.0).round() as i32 * 2,
-            (cy - 8.0).round() as i32 * 2,
-        );
-        // A fully opaque pixmap is not a glyph — it is a solid tile (the
-        // white rounded square some apps ship as their SNI icon). Flattened
-        // to near-white ink it becomes the brightest blob on screen, so
-        // fall through to the lettered disc instead.
-        let solid = match (&it.icon32, &it.icon) {
-            (Some(rgba), _) => mean_alpha(rgba) > 0.62,
-            (None, Some(rgba)) => mean_alpha(rgba) > 0.62,
-            (None, None) => false,
-        };
-        match (&it.icon32, &it.icon) {
-            _ if solid => draw_placeholder_disc_scaled(
-                canvas,
-                bw,
-                bh,
-                dcx,
-                dcy,
-                font,
-                if it.title.is_empty() { &it.id } else { &it.title },
-                scale,
-            ),
-            (Some(rgba), _) => blit_rgba_flat(canvas, bw, bh, x0, y0, rgba, 32),
-            (None, Some(rgba)) => blit_rgba16_scaled(canvas, bw, bh, x0, y0, rgba, scale),
-            (None, None) => draw_placeholder_disc_scaled(
-                canvas,
-                bw,
-                bh,
-                dcx,
-                dcy,
-                font,
-                if it.title.is_empty() { &it.id } else { &it.title },
-                scale,
-            ),
+    let ease = 1.0 - (1.0 - pop).powi(3);
+    let slide_logical = -(1.0 - ease) * 16.0;
+    let (pill_x, _, pill_w, _) = crate::panel_rect_stage(crate::IslandState::Collapsed);
+    let clip_x_min = ((pill_x + pill_w as f32) * scale).round() as i32;
+
+    with_items(|items| {
+        if items.is_empty() {
+            return;
         }
-    }
+        let Some((cap_x, cap_y, cap_w, cap_h)) = crate::tray_capsule_rect(items.len()) else {
+            return;
+        };
+        let cx0 = cap_x + slide_logical;
+        let r = cap_h * 0.5;
+
+        // 1. Subtle soft ambient drop shadow under the tray companion capsule.
+        {
+            let pad = 5.0;
+            let sx0 = ((cx0 - pad) * scale).floor() as i32;
+            let sx1 = ((cx0 + cap_w + pad) * scale).ceil() as i32;
+            let sy0 = ((cap_y - pad + 1.5) * scale).floor() as i32;
+            let sy1 = ((cap_y + cap_h + pad + 1.5) * scale).ceil() as i32;
+            for py in sy0.max(0)..sy1.min(bh as i32) {
+                let ly = (py as f32 + 0.5) / scale - (cap_y + 1.5);
+                for px in sx0.max(clip_x_min).max(0)..sx1.min(bw as i32) {
+                    let lx = (px as f32 + 0.5) / scale - cx0;
+                    let d = crate::design::sdf(lx, ly, cap_w, cap_h, r);
+                    if d <= 0.0 || d > 4.5 {
+                        continue;
+                    }
+                    let u = 1.0 - (d / 4.5);
+                    let sa = u * u * 0.30 * pop;
+                    if sa <= 0.004 {
+                        continue;
+                    }
+                    let i = ((py as u32 * bw + px as u32) * 4) as usize;
+                    let inv = 1.0 - sa;
+                    canvas[i] = (canvas[i] as f32 * inv) as u8;
+                    canvas[i + 1] = (canvas[i + 1] as f32 * inv) as u8;
+                    canvas[i + 2] = (canvas[i + 2] as f32 * inv) as u8;
+                    canvas[i + 3] = ((sa + canvas[i + 3] as f32 / 255.0 * inv) * 255.0).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+
+        // 2. Pure plain flat black companion capsule matching the pill identically.
+        {
+            let x0 = ((cx0 - 1.0) * scale).floor() as i32;
+            let x1 = ((cx0 + cap_w + 1.0) * scale).ceil() as i32;
+            let y0 = ((cap_y - 1.0) * scale).floor() as i32;
+            let y1 = ((cap_y + cap_h + 1.0) * scale).ceil() as i32;
+            for py in y0.max(0)..y1.min(bh as i32) {
+                let ly = (py as f32 + 0.5) / scale - cap_y;
+                for px in x0.max(clip_x_min).max(0)..x1.min(bw as i32) {
+                    let lx = (px as f32 + 0.5) / scale - cx0;
+                    let d = crate::design::sdf(lx, ly, cap_w, cap_h, r);
+                    let cov = (0.5 - d).clamp(0.0, 1.0) * pop;
+                    if cov <= 0.004 {
+                        continue;
+                    }
+                    let i = ((py as u32 * bw + px as u32) * 4) as usize;
+                    let inv = 1.0 - cov;
+                    canvas[i] = (canvas[i] as f32 * inv) as u8;
+                    canvas[i + 1] = (canvas[i + 1] as f32 * inv) as u8;
+                    canvas[i + 2] = (canvas[i + 2] as f32 * inv) as u8;
+                    canvas[i + 3] = ((cov + canvas[i + 3] as f32 / 255.0 * inv) * 255.0).clamp(0.0, 255.0) as u8;
+                    crate::design::edge_pass_tinted(
+                        canvas,
+                        i,
+                        d,
+                        ly,
+                        cap_h,
+                        cov,
+                        [44, 44, 44],
+                        0.90 * pop,
+                    );
+                }
+            }
+        }
+
+        // 3. Per-icon hover halo + crisp 2x tray icons.
+        for (i, (cx, cy)) in crate::tray_icon_centres(items.len()).iter().enumerate() {
+            let it = &items[i];
+            let shifted_cx = *cx + slide_logical;
+            let (dcx, dcy) = (shifted_cx * scale, *cy * scale);
+            let hovered = hover_idx == Some(i);
+
+            if hovered {
+                let hr = 9.8 * scale;
+                let hx0 = ((dcx - hr - 1.0).floor() as i32).max(clip_x_min).max(0);
+                let hx1 = ((dcx + hr + 1.0).ceil() as i32).min(bw as i32);
+                let hy0 = ((dcy - hr - 1.0).floor() as i32).max(0);
+                let hy1 = ((dcy + hr + 1.0).ceil() as i32).min(bh as i32);
+                for py in hy0..hy1 {
+                    for px in hx0..hx1 {
+                        let dist = ((px as f32 + 0.5 - dcx).powi(2) + (py as f32 + 0.5 - dcy).powi(2)).sqrt();
+                        let a = (hr + 0.5 - dist).clamp(0.0, 1.0) * 0.14 * pop;
+                        if a <= 0.004 {
+                            continue;
+                        }
+                        let idx = ((py as u32 * bw + px as u32) * 4) as usize;
+                        let inv = 1.0 - a;
+                        canvas[idx] = (255.0 * a + canvas[idx] as f32 * inv) as u8;
+                        canvas[idx + 1] = (255.0 * a + canvas[idx + 1] as f32 * inv) as u8;
+                        canvas[idx + 2] = (255.0 * a + canvas[idx + 2] as f32 * inv) as u8;
+                    }
+                }
+            }
+
+            let x0 = ((shifted_cx - 8.0) * scale).round() as i32;
+            let y0 = ((*cy - 8.0) * scale).round() as i32;
+            let ink = if hovered {
+                [255u8, 255, 255]
+            } else {
+                [228u8, 228, 228]
+            };
+            let solid = match (&it.icon32, &it.icon) {
+                (Some(rgba), _) => mean_alpha(rgba) > 0.62,
+                (None, Some(rgba)) => mean_alpha(rgba) > 0.62,
+                (None, None) => false,
+            };
+            match (&it.icon32, &it.icon) {
+                _ if solid => draw_placeholder_disc_scaled_clipped(
+                    canvas,
+                    bw,
+                    bh,
+                    dcx,
+                    dcy,
+                    font,
+                    if it.title.is_empty() { &it.id } else { &it.title },
+                    scale,
+                    clip_x_min,
+                    pop,
+                    hovered,
+                ),
+                (Some(rgba), _) if scale >= 1.5 => blit_rgba_flat_clipped(
+                    canvas, bw, bh, x0, y0, rgba, 32, clip_x_min, pop, ink,
+                ),
+                (_, Some(rgba)) => blit_rgba16_scaled_clipped(
+                    canvas, bw, bh, x0, y0, rgba, scale, clip_x_min, pop, ink,
+                ),
+                (Some(_), None) | (None, None) => draw_placeholder_disc_scaled_clipped(
+                    canvas,
+                    bw,
+                    bh,
+                    dcx,
+                    dcy,
+                    font,
+                    if it.title.is_empty() { &it.id } else { &it.title },
+                    scale,
+                    clip_x_min,
+                    pop,
+                    hovered,
+                ),
+            }
+        }
     });
 }
 
-/// Draw the tray cluster into the stage canvas (called from
-/// draw(), after the workspace circles, in every non-lockscreen
-/// state). Empty snapshot = nothing drawn.
+/// Draw the tray cluster into the 1x stage canvas (morph / TrayMenu stage path).
+/// Strictly gated by `ws_pop()` so tray icons NEVER flash visible when not hovered.
 pub fn draw_tray_cluster_stage(
     canvas: &mut [u8],
     w: u32,
@@ -1394,112 +1584,77 @@ pub fn draw_tray_cluster_stage(
     font: &fontdue::Font,
     op: f32,
 ) {
-    if op <= 0.0 {
+    let pop = if cfg!(test) { 1.0 } else { crate::ws_pop() };
+    let effective = op * pop;
+    if effective <= 0.004 {
         return;
     }
-    // Centres come from main.rs (crate::tray_icon_centres, iter108-C).
-    with_items(|items| {
-    if items.is_empty() {
-        return;
-    }
-    for (i, (cx, cy)) in crate::tray_icon_centres(items.len()).iter().enumerate() {
-        let it = &items[i];
-        match &it.icon {
-            Some(rgba) => blit_rgba16(
-                canvas,
-                w,
-                h,
-                (cx - 8.0).round() as i32,
-                (cy - 8.0).round() as i32,
-                rgba,
-                op,
-            ),
-            None => draw_placeholder_disc(
-                canvas,
-                w,
-                h,
-                *cx,
-                *cy,
-                font,
-                if it.title.is_empty() { &it.id } else { &it.title },
-                op,
-            ),
-        }
-    }
-    });
+    draw_tray_cluster_2x(canvas, w, h, font, 1.0, effective, crate::tray_hover_idx());
 }
 
-/// Draw the open DBusMenu panel content (panel-local coords; the
-/// capsule background is drawn by draw_panel_into first). Title
-/// row + one 28 px row per menu entry (indented by depth);
-/// separators are 1 px lines; disabled rows are dimmed. A menu
-/// still loading shows the title with no rows yet.
+/// Draw the open DBusMenu panel content using Obsidian Precision Glass styling:
+/// clean header with subtle hairline divider, hover-highlighted rounded rows,
+/// and crisp disabled / separator hierarchy.
 pub fn draw_tray_menu_panel(canvas: &mut [u8], w: u32, h: u32, font: &fontdue::Font) {
+    use crate::design as ui;
     let (title, rows) = open_menu_snapshot();
-    let title = if title.is_empty() { "Tray menu".to_string() } else { title };
-    draw_menu_text(canvas, w, h, font, &title, 14.0, 16.0, 15.0, (232, 234, 237));
+    let title = if title.is_empty() {
+        "Tray menu".to_string()
+    } else {
+        title
+    };
+    let wf = w as f32;
+    let title_str = ui::ellipsize(font, &title, wf - 32.0, ui::Style::new(14.5, ui::INK));
+    ui::text_mid(
+        canvas,
+        w,
+        h,
+        font,
+        &title_str,
+        16.0,
+        22.0,
+        ui::Style::new(14.5, ui::INK),
+    );
+    ui::rule(canvas, w, h, 14.0, 38.0, wf - 28.0, 0.09);
+
+    let hover = menu_hover_row();
     for (i, row) in rows.iter().enumerate() {
         let y = 44.0 + i as f32 * 28.0;
+        if y + 24.0 > h as f32 {
+            break;
+        }
         if row.separator {
-            let sy = (y + 13.0).round() as i32;
-            if sy >= 0 && (sy as u32) < h {
-                for x in 14..(w as i32 - 14) {
-                    if x < 0 || x >= w as i32 {
-                        continue;
-                    }
-                    let idx = ((sy as u32) * w + x as u32) as usize * 4;
-                    if idx + 3 < canvas.len() {
-                        canvas[idx] = 60;
-                        canvas[idx + 1] = 60;
-                        canvas[idx + 2] = 60;
-                        canvas[idx + 3] = 255;
-                    }
-                }
-            }
+            ui::rule(canvas, w, h, 16.0, y + 13.5, wf - 32.0, 0.08);
             continue;
         }
-        let rgb = if row.enabled { (232, 234, 237) } else { (110, 112, 116) };
-        let x = 14.0 + row.depth as f32 * 14.0;
-        draw_menu_text(canvas, w, h, font, &row.label, x, y, 14.0, rgb);
-    }
-}
-
-fn draw_menu_text(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    font: &fontdue::Font,
-    text: &str,
-    x: f32,
-    y: f32,
-    px: f32,
-    rgb: (u8, u8, u8),
-) {
-    let row = crate::layout_text(font, text, px);
-    let baseline = y + row.ascent;
-    let mut pen = x;
-    for (gm, cov) in &row.glyphs {
-        let gx0 = (pen + gm.xmin as f32).round() as i32;
-        let gy0 = (baseline - gm.ymin as f32 - gm.height as f32).round() as i32;
-        for gy in 0..gm.height as i32 {
-            for gx in 0..gm.width as i32 {
-                let (px_x, px_y) = (gx0 + gx, gy0 + gy);
-                if px_x < 0 || px_y < 0 || px_x >= w as i32 || px_y >= h as i32 {
-                    continue;
-                }
-                let cc = cov[(gy as usize) * gm.width + gx as usize] as f32 / 255.0;
-                if cc <= 0.0 {
-                    continue;
-                }
-                let idx = (((px_y as u32) * w + px_x as u32) * 4) as usize;
-                let inv = 1.0 - cc;
-                canvas[idx] = (rgb.2 as f32 * cc + canvas[idx] as f32 * inv) as u8;
-                canvas[idx + 1] = (rgb.1 as f32 * cc + canvas[idx + 1] as f32 * inv) as u8;
-                canvas[idx + 2] = (rgb.0 as f32 * cc + canvas[idx + 2] as f32 * inv) as u8;
-                canvas[idx + 3] = 255;
-            }
+        let is_hover = hover == Some(i) && row.enabled;
+        if is_hover {
+            ui::accent_card(canvas, w, h, 10.0, y + 1.0, wf - 20.0, 26.0, 9.0);
         }
-        pen += gm.advance_width;
+        let color = if !row.enabled {
+            ui::INK4
+        } else if is_hover {
+            ui::INK
+        } else {
+            ui::INK2
+        };
+        let x = 18.0 + row.depth as f32 * 14.0;
+        let label = ui::ellipsize(
+            font,
+            &row.label,
+            (wf - x - 18.0).max(40.0),
+            ui::Style::new(13.0, color),
+        );
+        ui::text_mid(
+            canvas,
+            w,
+            h,
+            font,
+            &label,
+            x,
+            y + 14.0,
+            ui::Style::new(13.0, color),
+        );
     }
 }
 
@@ -1525,45 +1680,35 @@ mod tests {
 
     #[test]
     fn geometry_mirrors_workspace_cluster() {
-        // Pill 550..626 (live collapsed 76 wide). First icon centre
-        // 638 = 626 + 4 + 8; step 20; cluster rect starts at 626
-        // (merge iter108: C's rect includes the 4 px bridge to the
-        // pill — B's old (630, 7, 56, 16) omitted it). Centres/rect
-        // come from main.rs (iter108-C), the single source of truth.
+        // Obsidian Precision Glass hover-only tray companion capsule:
+        // Pill 550..626 (76 wide), 6 px gap, 6 px capsule padding, 22 px pitch.
+        // First icon centre: 626 + 6 + 6 + 8 = 646; pitch 22 -> 646, 668, 690.
         let cy = crate::ws_cy();
         let centres = crate::tray_icon_centres(3);
         assert_eq!(
             centres,
-            vec![(638.0, cy), (658.0, cy), (678.0, cy)]
+            vec![(646.0, cy), (668.0, cy), (690.0, cy)]
         );
         let rect = crate::tray_cluster_rect(3).unwrap();
-        assert_eq!(rect, (626.0, cy - 8.0, 60.0, 16.0));
+        assert_eq!(rect, (626.0, crate::STAGE_PAD_TOP, 78.0, crate::pill_h()));
         assert_eq!(crate::tray_cluster_rect(0), None);
-        // The cluster sits inside the reserved strip (pill_h tall, from
-        // STAGE_PAD_TOP) like the workspace cluster.
         let strip = crate::STAGE_PAD_TOP + crate::pill_h();
         assert!(rect.1 >= crate::STAGE_PAD_TOP && rect.1 + rect.3 <= strip);
     }
 
     #[test]
     fn hit_test_circular_with_slack() {
-        // Merge iter108: the hit test is C's circular one (Ø16 + 1 px
-        // slack, like the workspace circles), via main.rs — B's old
-        // square test is re-pointed at it. Every assertion below still
-        // holds: all eight points are on-axis, where square and
-        // circular agree (the corner case is what differs, and the
-        // circular form is the specified one).
+        // Circular hit test (R=8 + 2.5 slack = 10.5) on 22 px pitch (646, 668).
         let cy = crate::ws_cy();
-                let cy = crate::ws_cy();
         let cy64 = cy as f64;
-assert_eq!(crate::tray_hit_stage((638.0, cy64), 2), Some(0));
-        assert_eq!(crate::tray_hit_stage((658.0, cy64), 2), Some(1));
-        assert_eq!(crate::tray_hit_stage((647.0, cy64), 2), Some(0)); // +9 slack edge
-        assert_eq!(crate::tray_hit_stage((648.0, cy64), 2), None); // gap between icons
-        assert_eq!(crate::tray_hit_stage((700.0, cy64), 2), None);
-        assert_eq!(crate::tray_hit_stage((638.0, cy64), 0), None);
-        assert_eq!(crate::tray_hit_stage((638.0, cy64 + 9.0), 2), Some(0)); // slack edge, inclusive
-        assert_eq!(crate::tray_hit_stage((638.0, cy64 + 10.0), 2), None); // below icon+slack
+        assert_eq!(crate::tray_hit_stage((646.0, cy64), 2), Some(0));
+        assert_eq!(crate::tray_hit_stage((668.0, cy64), 2), Some(1));
+        assert_eq!(crate::tray_hit_stage((656.0, cy64), 2), Some(0)); // +10 inside 10.5 slack
+        assert_eq!(crate::tray_hit_stage((657.0, cy64), 2), None); // exact midpoint gap
+        assert_eq!(crate::tray_hit_stage((720.0, cy64), 2), None);
+        assert_eq!(crate::tray_hit_stage((646.0, cy64), 0), None);
+        assert_eq!(crate::tray_hit_stage((646.0, cy64 + 10.0), 2), Some(0)); // slack edge
+        assert_eq!(crate::tray_hit_stage((646.0, cy64 + 11.5), 2), None); // below icon+slack
     }
 
     #[test]

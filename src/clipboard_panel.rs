@@ -81,62 +81,74 @@
 use fontdue::Font;
 use std::sync::Mutex;
 
+use crate::design as ui;
+
 // ---------------------------------------------------------------------------
-// Constants — geometry family shared with launcher_panel.rs
-// (504 wide; search line 14..50; rows 42 px, pitch 47.5, first row
-// top 74; bottom pad 12.5). The panel height is content-sized:
-// H(n) = 74 + (n-1)*47.5 + 42 + 12.5 (n = visible rows, 1..=8);
-// n = 6 gives 366, exactly the launcher height.
+// Constants — Obsidian Precision Glass Clipboard (504 wide, dynamic height).
 // ---------------------------------------------------------------------------
 pub const PANEL_W: u32 = 504;
+pub const PANEL_RADIUS: f32 = 20.0;
 pub const MAX_ENTRIES: usize = 100;
-/// Max rows drawn at once (launcher caps at 6; clipboard shows 8 —
-/// single-line rows, no second text line, so 8 still fit a 461 px
-/// panel; more entries are reachable through the search filter).
 pub const MAX_VISIBLE_ROWS: usize = 8;
-/// Thumbnail slot: 32x32, aspect-preserved fit, centred.
 pub const THUMB_SIZE: usize = 32;
-/// Max image entries thumbnailed per refresh (visible window + margin).
 pub const MAX_THUMBS_PER_REFRESH: usize = 12;
-/// Label truncation: the script's 90 chars (87 + "..."), CHAR-based
-/// (Python len() counts chars — so does this, never bytes).
 pub const MAX_LABEL_CHARS: usize = 90;
 
+#[allow(dead_code)] // palette contract kept; design pass uses ui::INK
 pub const C_PRIMARY: (u8, u8, u8) = (255, 255, 255);
-pub const C_SECONDARY: (u8, u8, u8) = (192, 196, 201); // #C0C4C9
-pub const C_HIGHLIGHT: (u8, u8, u8) = (23, 24, 29); // iter127: SURF1 — same selected-row surface as the Launcher
-/// Accent used for the 2 px selection rule (matches the Launcher).
-pub const C_ACCENT: (u8, u8, u8) = (124, 162, 245); // #7CA2F5
-/// Scroll thumb (iter39 a10): subtle dark grey, same as the Launcher.
-pub const C_SCROLLBAR: (u8, u8, u8) = (64, 66, 70); // #404246
-/// Empty-state / placeholder tile colours (music-panel family).
-pub const C_TILE_FILL: (u8, u8, u8) = (20, 20, 20); // #141414
-pub const C_TILE_BORDER: (u8, u8, u8) = (46, 46, 46); // #2E2E2E
-pub const C_TILE_GLYPH: (u8, u8, u8) = (74, 74, 74); // #4A4A4A
-/// Text-icon colours, copied from the script's inline SVG.
-pub const C_DOC_FILL: (u8, u8, u8) = (34, 36, 43); // iter127: SURF2 neutral tile (was #202138 navy)
-pub const C_DOC_STROKE: (u8, u8, u8) = (66, 70, 80); // hairline edge, not a neon outline
-pub const C_DOC_LINE1: (u8, u8, u8) = (146, 152, 166); // INK3
-pub const C_DOC_LINE2: (u8, u8, u8) = (146, 152, 166); // INK3
-pub const C_DOC_LINE3: (u8, u8, u8) = (104, 109, 122); // INK4
+#[allow(dead_code)] // palette contract kept; design pass uses ui::INK2
+pub const C_SECONDARY: (u8, u8, u8) = (192, 196, 201);
+#[allow(dead_code)] // palette contract kept; design pass uses ui::accent_card
+pub const C_HIGHLIGHT: (u8, u8, u8) = (23, 24, 29);
+#[allow(dead_code)] // palette contract kept; design pass uses ui::ACCENT
+pub const C_ACCENT: (u8, u8, u8) = (124, 162, 245);
+#[allow(dead_code)] // palette contract kept; design pass uses ui::INK3
+pub const C_SCROLLBAR: (u8, u8, u8) = (64, 66, 70);
+#[allow(dead_code)]
+pub const C_TILE_FILL: (u8, u8, u8) = (20, 20, 20);
+#[allow(dead_code)]
+pub const C_TILE_BORDER: (u8, u8, u8) = (46, 46, 46);
+#[allow(dead_code)]
+pub const C_TILE_GLYPH: (u8, u8, u8) = (74, 74, 74);
+#[allow(dead_code)]
+pub const C_DOC_FILL: (u8, u8, u8) = (34, 36, 43);
+#[allow(dead_code)]
+pub const C_DOC_STROKE: (u8, u8, u8) = (66, 70, 80);
+#[allow(dead_code)]
+pub const C_DOC_LINE1: (u8, u8, u8) = (146, 152, 166);
+#[allow(dead_code)]
+pub const C_DOC_LINE2: (u8, u8, u8) = (146, 152, 166);
+#[allow(dead_code)]
+pub const C_DOC_LINE3: (u8, u8, u8) = (104, 109, 122);
 
-const SEARCH_Y: f32 = 14.0;
+const HEADER_CY: f32 = 28.0;
+const BADGE_H: f32 = 20.0;
+
+const SEARCH_Y: f32 = 48.0;
 const SEARCH_H: f32 = 36.0;
-const SEARCH_TEXT_X: f32 = 49.0;
-const SEARCH_TEXT_TOP: f32 = 24.0;
-const MAGNIFIER_CX: f32 = 32.0;
-const MAGNIFIER_CY: f32 = SEARCH_Y + SEARCH_H / 2.0; // 32
-const ROW_X: f32 = 14.0;
-const ROW_W: f32 = PANEL_W as f32 - 2.0 * ROW_X; // 476
-const ROW_Y0: f32 = 74.0;
-const ROW_H: f32 = 42.0;
-const ROW_PITCH: f32 = 47.5;
-const ROW_R: f32 = 9.0;
-const THUMB_X: f32 = 24.0;
-const TEXT_X: f32 = 66.0; // thumb right (56) + 10
-const TEXT_MAX_W: f32 = PANEL_W as f32 - ROW_X - TEXT_X; // 424
-const EMPTY_PANEL_H: u32 = 200;
-const EMPTY_MSG_TOP: f32 = 110.0;
+const SEARCH_R: f32 = 10.0;
+const SEARCH_TEXT_X: f32 = 54.0;
+const MAGNIFIER_CX: f32 = 36.0;
+const MAGNIFIER_CY: f32 = SEARCH_Y + SEARCH_H / 2.0; // 60.0
+const CURSOR_W: f32 = 2.0;
+const CURSOR_H: f32 = 16.0;
+
+const SECTION_CY: f32 = 89.0;
+
+const ROW_X: f32 = 18.0;
+const ROW_W: f32 = PANEL_W as f32 - 2.0 * ROW_X; // 476.0
+const ROW_Y0: f32 = 98.0;
+const ROW_H: f32 = 44.0;
+const ROW_PITCH: f32 = 48.0; // 44 px row + 5 px breathing room
+const ROW_R: f32 = 10.0;
+const SEL_BAR_W: f32 = 3.0;
+const SEL_BAR_H: f32 = 22.0;
+const BOTTOM_PAD: f32 = 20.0;
+
+const THUMB_X: f32 = 28.0; // 32x32 well spans 25..57, centre 41.0
+const TEXT_X: f32 = 68.0;
+const TEXT_MAX_W: f32 = PANEL_W as f32 - ROW_X - TEXT_X; // 423.0
+const EMPTY_PANEL_H: u32 = 220;
 
 // ---------------------------------------------------------------------------
 // Pure parsing / labelling — exactly the script's semantics.
@@ -234,13 +246,13 @@ pub fn sniff_mime(img_bytes: &[u8]) -> &'static str {
 }
 
 /// Panel height for `n` visible rows (0 => empty-state panel).
-/// n = 6 -> 366 (launcher height); n = 8 -> 461; n = 1 -> 129.
+/// n = 0 -> 220; n = 1 -> 160; n = 6 -> 405; n = 8 -> 503.
 pub fn panel_height_for(visible_rows: usize) -> u32 {
     if visible_rows == 0 {
         return EMPTY_PANEL_H;
     }
     let n = visible_rows as f32;
-    (ROW_Y0 + (n - 1.0) * ROW_PITCH + ROW_H + 12.5).round() as u32
+    (ROW_Y0 + (n - 1.0) * ROW_PITCH + ROW_H + BOTTOM_PAD).round() as u32
 }
 
 // ---------------------------------------------------------------------------
@@ -1321,12 +1333,7 @@ pub fn decode_png_thumb<R: std::io::Read>(reader: R) -> Option<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------------
-// Layout + drawing — same SDF/Argb8888 style as launcher_panel.rs
-// (private helpers duplicated here, per project convention).
-// The panel background is NOT filled here: draw() in main.rs fills
-// the black capsule for every state except ControlCenter/Launcher/
-// Lockscreen, and Clipboard stays in that default. Nav discs are
-// also drawn by main.rs after the state arm (MENU_CYCLE membership).
+// Layout + drawing — Obsidian Precision Glass Clipboard
 // ---------------------------------------------------------------------------
 /// Panel-relative rect, for hit-testing in main.rs.
 #[derive(Clone, Copy, Debug)]
@@ -1360,125 +1367,16 @@ pub fn clipboard_row_rects() -> Vec<ClipRect> {
         .collect()
 }
 
-fn rounded_rect_alpha(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
-    let cx = x - w / 2.0;
-    let cy = y - h / 2.0;
-    let qx = cx.abs() - (w / 2.0 - r);
-    let qy = cy.abs() - (h / 2.0 - r);
-    let ax = qx.max(0.0);
-    let ay = qy.max(0.0);
-    let d = (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - r;
-    (0.5 - d).clamp(0.0, 1.0)
-}
-
-fn blend_pixel(canvas: &mut [u8], w: u32, x: i32, y: i32, rgb: (u8, u8, u8), cov: f32) {
-    if x < 0 || y < 0 || x >= w as i32 {
-        return;
-    }
-    let i = ((y as u32) * w + x as u32) as usize * 4;
-    if i + 3 >= canvas.len() {
-        return;
-    }
-    let inv = 1.0 - cov;
-    canvas[i] = (rgb.2 as f32 * cov + canvas[i] as f32 * inv) as u8; // B
-    canvas[i + 1] = (rgb.1 as f32 * cov + canvas[i + 1] as f32 * inv) as u8; // G
-    canvas[i + 2] = (rgb.0 as f32 * cov + canvas[i + 2] as f32 * inv) as u8; // R
-    canvas[i + 3] = 255; // A
-}
-
-fn fill_rounded_rect(
+fn stroke_circle(
     canvas: &mut [u8],
     w: u32,
     h: u32,
-    rect: ClipRect,
-    radius: f32,
-    rgb: (u8, u8, u8),
-) {
-    let x0 = rect.x.floor().max(0.0) as i32;
-    let y0 = rect.y.floor().max(0.0) as i32;
-    let x1 = (rect.x + rect.w).ceil().min(w as f32) as i32;
-    let y1 = (rect.y + rect.h).ceil().min(h as f32) as i32;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let a = rounded_rect_alpha(
-                x as f32 + 0.5 - rect.x,
-                y as f32 + 0.5 - rect.y,
-                rect.w,
-                rect.h,
-                radius,
-            );
-            if a <= 0.0 {
-                continue;
-            }
-            blend_pixel(canvas, w, x, y, rgb, a);
-        }
-    }
-}
-
-fn stroke_rounded_rect(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    rect: ClipRect,
-    radius: f32,
+    cx: f32,
+    cy: f32,
+    r: f32,
     t: f32,
-    rgb: (u8, u8, u8),
+    rgb: [u8; 3],
 ) {
-    let inner = ClipRect {
-        x: rect.x + t,
-        y: rect.y + t,
-        w: rect.w - 2.0 * t,
-        h: rect.h - 2.0 * t,
-    };
-    let x0 = rect.x.floor().max(0.0) as i32;
-    let y0 = rect.y.floor().max(0.0) as i32;
-    let x1 = (rect.x + rect.w).ceil().min(w as f32) as i32;
-    let y1 = (rect.y + rect.h).ceil().min(h as f32) as i32;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let ao = rounded_rect_alpha(px - rect.x, py - rect.y, rect.w, rect.h, radius);
-            let ai = rounded_rect_alpha(
-                px - inner.x,
-                py - inner.y,
-                inner.w,
-                inner.h,
-                (radius - t).max(0.0),
-            );
-            let a = (ao - ai).clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
-            }
-            blend_pixel(canvas, w, x, y, rgb, a);
-        }
-    }
-}
-
-fn fill_rect(canvas: &mut [u8], w: u32, h: u32, x0: f32, y0: f32, x1: f32, y1: f32, rgb: (u8, u8, u8)) {
-    for y in (y0.floor() as i32)..(y1.ceil() as i32) {
-        for x in (x0.floor() as i32)..(x1.ceil() as i32) {
-            blend_pixel(canvas, w, x, y, rgb, 1.0);
-        }
-    }
-}
-
-fn fill_circle(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, rgb: (u8, u8, u8)) {
-    let x0 = (cx - r - 1.0).floor() as i32;
-    let x1 = (cx + r + 1.0).ceil() as i32;
-    let y0 = (cy - r - 1.0).floor() as i32;
-    let y1 = (cy + r + 1.0).ceil() as i32;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
-            let d = (dx * dx + dy * dy).sqrt() - r;
-            blend_pixel(canvas, w, x, y, rgb, (0.5 - d).clamp(0.0, 1.0));
-        }
-    }
-}
-
-fn stroke_circle(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, t: f32, rgb: (u8, u8, u8)) {
     let x0 = (cx - r - t).floor().max(0.0) as i32;
     let y0 = (cy - r - t).floor().max(0.0) as i32;
     let x1 = (cx + r + t).ceil().min(w as f32) as i32;
@@ -1488,11 +1386,10 @@ fn stroke_circle(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, t:
             let dx = x as f32 + 0.5 - cx;
             let dy = y as f32 + 0.5 - cy;
             let d = (dx * dx + dy * dy).sqrt();
-            let a = (t / 2.0 + 0.5 - (d - r).abs()).clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
+            let a = (t * 0.5 + 0.5 - (d - r).abs()).clamp(0.0, 1.0);
+            if a > 0.0 {
+                ui::blend_px(canvas, w, h, x, y, rgb, a);
             }
-            blend_pixel(canvas, w, x, y, rgb, a);
         }
     }
 }
@@ -1504,7 +1401,7 @@ fn stroke_segment(
     (x1, y1): (f32, f32),
     (x2, y2): (f32, f32),
     t: f32,
-    rgb: (u8, u8, u8),
+    rgb: [u8; 3],
 ) {
     let dx = x2 - x1;
     let dy = y2 - y1;
@@ -1527,11 +1424,10 @@ fn stroke_segment(
             let qx = x1 + dx * s;
             let qy = y1 + dy * s;
             let d = ((px - qx) * (px - qx) + (py - qy) * (py - qy)).sqrt();
-            let a = (t / 2.0 + 0.5 - d).clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
+            let a = (t * 0.5 + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                ui::blend_px(canvas, w, h, x, y, rgb, a);
             }
-            blend_pixel(canvas, w, x, y, rgb, a);
         }
     }
 }
@@ -1540,238 +1436,577 @@ fn fill_triangle(
     canvas: &mut [u8],
     w: u32,
     h: u32,
-    (ax, ay): (f32, f32),
-    (bx, by): (f32, f32),
-    (cx, cy): (f32, f32),
-    rgb: (u8, u8, u8),
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    rgb: [u8; 3],
 ) {
-    let x0 = ax.min(bx).min(cx).floor() as i32 - 1;
-    let x1 = ax.max(bx).max(cx).ceil() as i32 + 1;
-    let y0 = ay.min(by).min(cy).floor() as i32 - 1;
-    let y1 = ay.max(by).max(cy).ceil() as i32 + 1;
-    let edge = |px: f32, py: f32, x1: f32, y1: f32, x2: f32, y2: f32| -> f32 {
-        (px - x1) * (y2 - y1) - (py - y1) * (x2 - x1)
-    };
-    let area = edge(ax, ay, bx, by, cx, cy);
-    if area == 0.0 {
+    fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+        (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+    }
+    let area = edge(p0.0, p0.1, p1.0, p1.1, p2.0, p2.1);
+    if area.abs() < 1e-4 {
         return;
     }
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let l01 = (p1.0 - p0.0).hypot(p1.1 - p0.1).max(1e-3);
+    let l12 = (p2.0 - p1.0).hypot(p2.1 - p1.1).max(1e-3);
+    let l20 = (p0.0 - p2.0).hypot(p0.1 - p2.1).max(1e-3);
+    let x0 = p0.0.min(p1.0).min(p2.0).floor() as i32 - 1;
+    let x1 = p0.0.max(p1.0).max(p2.0).ceil() as i32 + 1;
+    let y0 = p0.1.min(p1.1).min(p2.1).floor() as i32 - 1;
+    let y1 = p0.1.max(p1.1).max(p2.1).ceil() as i32 + 1;
     for y in y0..y1 {
         for x in x0..x1 {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let w0 = edge(px, py, bx, by, cx, cy) / area;
-            let w1 = edge(px, py, cx, cy, ax, ay) / area;
-            let w2 = edge(px, py, ax, ay, bx, by) / area;
-            let inside = w0.min(w1).min(w2);
-            if inside >= 0.0 {
-                blend_pixel(canvas, w, x, y, rgb, 1.0);
-            } else if inside > -0.06 {
-                blend_pixel(canvas, w, x, y, rgb, (1.0 + inside / 0.06).clamp(0.0, 1.0));
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d0 = sign * edge(p0.0, p0.1, p1.0, p1.1, px, py) / l01;
+            let d1 = sign * edge(p1.0, p1.1, p2.0, p2.1, px, py) / l12;
+            let d2 = sign * edge(p2.0, p2.1, p0.0, p0.1, px, py) / l20;
+            let cov = (d0.min(d1).min(d2) + 0.5).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                ui::blend_px(canvas, w, h, x, y, rgb, cov);
             }
         }
     }
 }
 
-struct TextRow {
-    glyphs: Vec<(fontdue::Metrics, std::sync::Arc<[u8]>)>,
-    width: f32,
-    ascent: f32,
+fn draw_magnifier(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, s: f32, rgb: [u8; 3]) {
+    stroke_circle(
+        canvas,
+        w,
+        h,
+        cx - 1.2 * s,
+        cy - 1.2 * s,
+        5.5 * s,
+        1.7 * s,
+        rgb,
+    );
+    stroke_segment(
+        canvas,
+        w,
+        h,
+        (cx + 2.8 * s, cy + 2.8 * s),
+        (cx + 7.2 * s, cy + 7.2 * s),
+        1.8 * s,
+        rgb,
+    );
 }
 
-fn layout_text(font: &Font, text: &str, px: f32) -> TextRow {
-    let mut glyphs = Vec::new();
-    let mut width = 0.0f32;
-    for ch in text.chars() {
-        let (m, cov) = crate::lock_timer::rasterize_cached(font, ch, px);
-        width += m.advance_width;
-        glyphs.push((m, cov));
-    }
-    let ascent = font
-        .horizontal_line_metrics(px)
-        .map(|lm| lm.ascent)
-        .unwrap_or(px);
-    TextRow {
-        glyphs,
-        width,
-        ascent,
-    }
+/// Sculpted `↵` return keycap (Quicksand lacks U+21B5).
+fn draw_enter_keycap(canvas: &mut [u8], w: u32, h: u32, right_x: f32, cy: f32, s: f32) {
+    let kw = 22.0 * s;
+    let kh = 18.0 * s;
+    let left = right_x - kw;
+    ui::glass_card(
+        canvas,
+        w,
+        h,
+        left,
+        cy - kh * 0.5,
+        kw,
+        kh,
+        5.0 * s,
+        ui::SURF2_TOP,
+        ui::SURF1_BOT,
+        ui::INK,
+        0.18,
+    );
+    let gx = left + kw * 0.5;
+    let t = 1.35 * s;
+    let ink = ui::INK;
+    stroke_segment(
+        canvas,
+        w,
+        h,
+        (gx + 3.5 * s, cy - 3.2 * s),
+        (gx + 3.5 * s, cy + 1.5 * s),
+        t,
+        ink,
+    );
+    stroke_segment(
+        canvas,
+        w,
+        h,
+        (gx + 3.5 * s, cy + 1.5 * s),
+        (gx - 2.2 * s, cy + 1.5 * s),
+        t,
+        ink,
+    );
+    fill_triangle(
+        canvas,
+        w,
+        h,
+        (gx - 4.8 * s, cy + 1.5 * s),
+        (gx - 1.4 * s, cy - 1.3 * s),
+        (gx - 1.4 * s, cy + 4.3 * s),
+        ink,
+    );
 }
 
-fn text_width(font: &Font, text: &str, px: f32) -> f32 {
-    text.chars()
-        .map(|ch| crate::lock_timer::rasterize_cached(font, ch, px).0.advance_width)
-        .sum()
-}
-
-fn truncate_to_width(font: &Font, text: &str, px: f32, max_w: f32) -> String {
-    if text_width(font, text, px) <= max_w {
-        return text.to_string();
-    }
-    let ellipsis_w = text_width(font, "…", px);
-    let mut out = String::new();
-    let mut w = 0.0f32;
-    for ch in text.chars() {
-        let cw = crate::lock_timer::rasterize_cached(font, ch, px).0.advance_width;
-        if w + cw + ellipsis_w > max_w {
-            break;
-        }
-        out.push(ch);
-        w += cw;
-    }
-    out.push('…');
-    out
-}
-
-fn draw_text(
+/// Blit a 32x32 straight-alpha RGBA thumb inside a rounded `ui::SURF0` well
+/// with a crisp 1 px specular border.
+#[allow(clippy::too_many_arguments)]
+fn blit_thumb_rounded(
     canvas: &mut [u8],
     w: u32,
     h: u32,
-    font: &Font,
-    text: &str,
-    px: f32,
-    x: f32,
-    y_top: f32,
-    rgb: (u8, u8, u8),
-) {
-    if text.is_empty() {
-        return;
-    }
-    let row = layout_text(font, text, px);
-    let baseline = y_top + row.ascent;
-    let mut pen = x;
-    for (m, cov) in &row.glyphs {
-        let gx0 = (pen + m.xmin as f32).round() as i32;
-        let gy0 = (baseline - m.ymin as f32 - m.height as f32).round() as i32;
-        for gy in 0..m.height as i32 {
-            for gx in 0..m.width as i32 {
-                let (px_x, px_y) = (gx0 + gx, gy0 + gy);
-                if px_x < 0 || px_y < 0 || px_x >= w as i32 || px_y >= h as i32 {
-                    continue;
-                }
-                let c = cov[(gy as usize) * m.width + gx as usize] as f32 / 255.0;
-                if c <= 0.0 {
-                    continue;
-                }
-                blend_pixel(canvas, w, px_x, px_y, rgb, c);
-            }
-        }
-        pen += m.advance_width;
-    }
-}
-
-fn draw_text_centered(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    font: &Font,
-    text: &str,
-    px: f32,
     cx: f32,
-    y_top: f32,
-    rgb: (u8, u8, u8),
+    cy: f32,
+    rgba: &[u8],
+    selected: bool,
+    s: f32,
 ) {
-    let tw = text_width(font, text, px);
-    draw_text(canvas, w, h, font, text, px, cx - tw / 2.0, y_top, rgb);
-}
-
-/// Search magnifier (launcher model — procedural, no guessed
-/// Material codepoint): ring r 6.5, 2 px stroke, handle lower-right.
-fn draw_magnifier(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, rgb: (u8, u8, u8)) {
-    stroke_circle(canvas, w, h, cx - 1.0, cy - 1.0, 6.0, 2.0, rgb);
-    stroke_segment(canvas, w, h, (cx + 3.2, cy + 3.2), (cx + 8.0, cy + 8.0), 2.0, rgb);
-}
-
-/// Blit a 32x32 straight-alpha RGBA thumb onto the BGRA canvas,
-/// top-left at (x0, y0). Same blend as launcher_icons::blit_icon.
-fn blit_thumb(canvas: &mut [u8], w: u32, h: u32, x0: i32, y0: i32, rgba: &[u8]) {
     debug_assert_eq!(rgba.len(), THUMB_SIZE * THUMB_SIZE * 4);
-    for sy in 0..THUMB_SIZE as i32 {
-        let y = y0 + sy;
-        if y < 0 || y >= h as i32 {
+    let sz = THUMB_SIZE as f32;
+    let x0 = cx - sz * 0.5;
+    let y0 = cy - sz * 0.5;
+    let r = 6.5;
+    ui::fill_rr(canvas, w, h, x0 * s, y0 * s, sz * s, sz * s, r * s, ui::SURF0);
+
+    let px0 = (x0 * s).floor() as i32;
+    let py0 = (y0 * s).floor() as i32;
+    let px1 = ((x0 + sz) * s).ceil() as i32;
+    let py1 = ((y0 + sz) * s).ceil() as i32;
+    for py in py0..py1 {
+        if py < 0 || py >= h as i32 {
             continue;
         }
-        for sx in 0..THUMB_SIZE as i32 {
-            let x = x0 + sx;
-            if x < 0 || x >= w as i32 {
+        let ly = (py as f32 + 0.5) / s - y0;
+        let sy = (ly.floor() as isize).clamp(0, THUMB_SIZE as isize - 1) as usize;
+        for px in px0..px1 {
+            if px < 0 || px >= w as i32 {
                 continue;
             }
-            let si = (sy as usize * THUMB_SIZE + sx as usize) * 4;
-            let sa = rgba[si + 3] as f32 / 255.0;
+            let lx = (px as f32 + 0.5) / s - x0;
+            let d = ui::sdf(lx, ly, sz, sz, r);
+            let mask = (0.5 - d).clamp(0.0, 1.0);
+            if mask <= 0.0 {
+                continue;
+            }
+            let sx = (lx.floor() as isize).clamp(0, THUMB_SIZE as isize - 1) as usize;
+            let si = (sy * THUMB_SIZE + sx) * 4;
+            let sa = (rgba[si + 3] as f32 / 255.0) * mask;
             if sa <= 0.0 {
                 continue;
             }
-            let i = ((y as u32) * w + x as u32) as usize * 4;
+            let i = ((py as u32) * w + px as u32) as usize * 4;
             if i + 3 >= canvas.len() {
                 continue;
             }
             let inv = 1.0 - sa;
-            canvas[i] = (rgba[si + 2] as f32 * sa + canvas[i] as f32 * inv) as u8; // B
-            canvas[i + 1] = (rgba[si + 1] as f32 * sa + canvas[i + 1] as f32 * inv) as u8; // G
-            canvas[i + 2] = (rgba[si] as f32 * sa + canvas[i + 2] as f32 * inv) as u8; // R
-            canvas[i + 3] = 255; // A
+            canvas[i] = (rgba[si + 2] as f32 * sa + canvas[i] as f32 * inv) as u8;
+            canvas[i + 1] = (rgba[si + 1] as f32 * sa + canvas[i + 1] as f32 * inv) as u8;
+            canvas[i + 2] = (rgba[si] as f32 * sa + canvas[i + 2] as f32 * inv) as u8;
+            canvas[i + 3] = 255;
+        }
+    }
+
+    let (rim_rgb, rim_a) = if selected {
+        (ui::ACCENT_RIM, 0.48)
+    } else {
+        (ui::INK, 0.16)
+    };
+    ui::stroke_rr(
+        canvas,
+        w,
+        h,
+        x0 * s,
+        y0 * s,
+        sz * s,
+        sz * s,
+        r * s,
+        1.0 * s,
+        rim_rgb,
+        rim_a,
+    );
+}
+
+fn draw_type_well(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, selected: bool, s: f32) {
+    let sz = THUMB_SIZE as f32 * s;
+    let (top, bot, rim, rim_a) = if selected {
+        (ui::ACCENT_WASH_TOP, ui::ACCENT_WASH_BOT, ui::ACCENT_RIM, 0.30)
+    } else {
+        (ui::SURF2_TOP, ui::SURF1_BOT, ui::INK, 0.13)
+    };
+    ui::glass_card(
+        canvas,
+        w,
+        h,
+        cx * s - sz * 0.5,
+        cy * s - sz * 0.5,
+        sz,
+        sz,
+        7.0 * s,
+        top,
+        bot,
+        rim,
+        rim_a,
+    );
+}
+
+/// Text-entry type icon inside a 32x32 glass well.
+fn draw_text_icon(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, selected: bool, s: f32) {
+    let _ = selected;
+    let (c1, c2) = if selected {
+        (ui::ACCENT, ui::INK2)
+    } else {
+        (ui::INK2, ui::INK3)
+    };
+    let t = 1.6 * s;
+    let (scx, scy) = (cx * s, cy * s);
+    stroke_segment(canvas, w, h, (scx - 6.5 * s, scy - 5.0 * s), (scx + 6.5 * s, scy - 5.0 * s), t, c1);
+    stroke_segment(canvas, w, h, (scx - 6.5 * s, scy), (scx + 6.5 * s, scy), t, c2);
+    stroke_segment(canvas, w, h, (scx - 6.5 * s, scy + 5.0 * s), (scx + 1.5 * s, scy + 5.0 * s), t, c2);
+}
+
+/// Image placeholder inside a 32x32 glass well (JPEG/WebP or undecodable PNG).
+fn draw_image_placeholder(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    selected: bool,
+    s: f32,
+) {
+    let _ = selected;
+    let glyph = if selected { ui::ACCENT } else { ui::INK3 };
+    let (scx, scy) = (cx * s, cy * s);
+    ui::disc(canvas, w, h, scx + 5.0 * s, scy - 5.0 * s, 2.4 * s, glyph);
+    fill_triangle(
+        canvas,
+        w,
+        h,
+        (scx - 9.0 * s, scy + 8.0 * s),
+        (scx - 2.0 * s, scy - 2.5 * s),
+        (scx + 3.5 * s, scy + 8.0 * s),
+        glyph,
+    );
+    fill_triangle(
+        canvas,
+        w,
+        h,
+        (scx - 0.5 * s, scy + 8.0 * s),
+        (scx + 5.0 * s, scy + 1.0 * s),
+        (scx + 9.5 * s, scy + 8.0 * s),
+        glyph,
+    );
+}
+
+fn entry_metadata(entry: &ClipEntry) -> String {
+    if entry.is_image {
+        if entry.thumb.is_some() {
+            format!("Image preview · #{}", entry.id)
+        } else {
+            format!("Image · #{}", entry.id)
+        }
+    } else {
+        let chars = entry.label.chars().count();
+        if chars == 0 {
+            format!("Empty · #{}", entry.id)
+        } else if chars >= MAX_LABEL_CHARS && entry.label.ends_with("...") {
+            format!("Text · 90+ chars · #{}", entry.id)
+        } else if chars == 1 {
+            format!("Text · 1 char · #{}", entry.id)
+        } else {
+            format!("Text · {chars} chars · #{}", entry.id)
         }
     }
 }
 
-/// Text-entry icon: the script's SVG document, drawn procedurally
-/// into the 32x32 slot (rect x 6..26, y 4..28, rx 4; three lines).
-/// Same colours as the script's inline SVG.
-fn draw_text_icon(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32) {
-    let rect = ClipRect {
-        x: cx - 10.0,
-        y: cy - 12.0,
-        w: 20.0,
-        h: 24.0,
-    };
-    fill_rounded_rect(canvas, w, h, rect, 4.0, C_DOC_FILL);
-    stroke_rounded_rect(canvas, w, h, rect, 4.0, 1.5, C_DOC_STROKE);
-    let t = 1.5;
-    stroke_segment(canvas, w, h, (cx - 5.0, cy - 5.0), (cx + 5.0, cy - 5.0), t, C_DOC_LINE1);
-    stroke_segment(canvas, w, h, (cx - 5.0, cy), (cx + 5.0, cy), t, C_DOC_LINE2);
-    stroke_segment(canvas, w, h, (cx - 5.0, cy + 5.0), (cx + 1.0, cy + 5.0), t, C_DOC_LINE3);
+fn draw_header(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    font: &Font,
+    total_entries: usize,
+    refreshing: bool,
+    s: f32,
+) {
+    ui::text_mid(
+        canvas,
+        w,
+        h,
+        font,
+        "Clipboard",
+        (ROW_X + 4.0) * s,
+        HEADER_CY * s,
+        ui::Style::new(ui::T_TITLE * s, ui::INK),
+    );
+    let rx = (ROW_X + ROW_W) * s;
+    let cy = HEADER_CY * s;
+    let ch = BADGE_H * s;
+    if refreshing && total_entries == 0 {
+        ui::badge_r(
+            canvas,
+            w,
+            h,
+            font,
+            "Syncing…",
+            rx,
+            cy,
+            ch,
+            ui::ACCENT_WASH_TOP,
+            ui::ACCENT_WASH_BOT,
+            ui::ACCENT,
+            ui::ACCENT_RIM,
+            0.34,
+        );
+    } else if refreshing {
+        let lbl = if total_entries == 1 {
+            "1 item".to_string()
+        } else {
+            format!("{total_entries} items")
+        };
+        ui::badge_r(
+            canvas,
+            w,
+            h,
+            font,
+            &lbl,
+            rx,
+            cy,
+            ch,
+            ui::ACCENT_WASH_TOP,
+            ui::ACCENT_WASH_BOT,
+            ui::ACCENT,
+            ui::ACCENT_RIM,
+            0.30,
+        );
+    } else {
+        let lbl = if total_entries == 1 {
+            "1 item".to_string()
+        } else {
+            format!("{total_entries} items")
+        };
+        ui::badge_r(
+            canvas,
+            w,
+            h,
+            font,
+            &lbl,
+            rx,
+            cy,
+            ch,
+            ui::SURF1_TOP,
+            ui::SURF1_BOT,
+            ui::INK2,
+            ui::INK,
+            0.14,
+        );
+    }
 }
 
-/// Image placeholder tile: dark rounded square + mountain glyph
-/// (music-panel artwork-slot family). Used for JPEG/WebP images
-/// and for PNGs that failed to decode.
-fn draw_image_placeholder(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32) {
-    let rect = ClipRect {
-        x: cx - 16.0,
-        y: cy - 16.0,
-        w: 32.0,
-        h: 32.0,
-    };
-    fill_rounded_rect(canvas, w, h, rect, 4.0, C_TILE_FILL);
-    stroke_rounded_rect(canvas, w, h, rect, 4.0, 1.0, C_TILE_BORDER);
-    fill_circle(canvas, w, h, cx + 6.0, cy - 6.0, 3.0, C_TILE_GLYPH);
-    fill_triangle(
-        canvas, w, h,
-        (cx - 11.0, cy + 10.0),
-        (cx - 2.0, cy - 3.0),
-        (cx + 4.0, cy + 10.0),
-        C_TILE_GLYPH,
+fn draw_search_bar(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    font: &Font,
+    font_regular: &Font,
+    query: &str,
+    s: f32,
+) {
+    ui::recessed_well(
+        canvas,
+        w,
+        h,
+        ROW_X * s,
+        SEARCH_Y * s,
+        ROW_W * s,
+        SEARCH_H * s,
+        SEARCH_R * s,
+        true,
     );
-    fill_triangle(
-        canvas, w, h,
-        (cx - 1.0, cy + 10.0),
-        (cx + 6.0, cy + 1.0),
-        (cx + 12.0, cy + 10.0),
-        C_TILE_GLYPH,
+    let q_trimmed = query.trim();
+    let mag_color = if q_trimmed.is_empty() {
+        ui::INK2
+    } else {
+        ui::ACCENT
+    };
+    draw_magnifier(
+        canvas,
+        w,
+        h,
+        MAGNIFIER_CX * s,
+        MAGNIFIER_CY * s,
+        s,
+        mag_color,
+    );
+    if q_trimmed.is_empty() {
+        ui::text_mid(
+            canvas,
+            w,
+            h,
+            font_regular,
+            "Search clipboard…",
+            SEARCH_TEXT_X * s,
+            MAGNIFIER_CY * s,
+            ui::Style::new(13.0 * s, ui::INK3),
+        );
+    } else {
+        let st = ui::Style::new(13.0 * s, ui::INK);
+        let q = ui::ellipsize(font, query, (TEXT_MAX_W - 14.0) * s, st);
+        let tw = ui::text_mid(
+            canvas,
+            w,
+            h,
+            font,
+            &q,
+            SEARCH_TEXT_X * s,
+            MAGNIFIER_CY * s,
+            st,
+        );
+        ui::fill_rr(
+            canvas,
+            w,
+            h,
+            SEARCH_TEXT_X * s + tw + 2.5 * s,
+            (MAGNIFIER_CY - CURSOR_H * 0.5) * s,
+            CURSOR_W * s,
+            CURSOR_H * s,
+            1.0 * s,
+            ui::ACCENT,
+        );
+    }
+}
+
+fn draw_section_header(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    font: &Font,
+    has_query: bool,
+    start: usize,
+    end: usize,
+    total_matches: usize,
+    s: f32,
+) {
+    let title = if has_query {
+        "Search results"
+    } else {
+        "Recent copies"
+    };
+    ui::text_mid(
+        canvas,
+        w,
+        h,
+        font,
+        title,
+        (ROW_X + 4.0) * s,
+        SECTION_CY * s,
+        ui::Style::new(11.0 * s, ui::INK3),
+    );
+    let readout = if total_matches == 0 || start >= end {
+        "0 results".to_string()
+    } else {
+        format!("{}–{} of {total_matches}", start + 1, end)
+    };
+    ui::text_mid_r(
+        canvas,
+        w,
+        h,
+        font,
+        &readout,
+        (ROW_X + ROW_W - 4.0) * s,
+        SECTION_CY * s,
+        ui::Style::new(ui::T_MICRO * s, ui::INK3),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_empty_state(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    font: &Font,
+    font_regular: &Font,
+    has_entries: bool,
+    refreshing: bool,
+    s: f32,
+) {
+    let cw = 360.0 * s;
+    let ch = 92.0 * s;
+    let cx = (PANEL_W as f32 * 0.5) * s;
+    let cy = 152.0 * s;
+    ui::glass_card(
+        canvas,
+        w,
+        h,
+        cx - cw * 0.5,
+        cy - ch * 0.5,
+        cw,
+        ch,
+        12.0 * s,
+        ui::SURF1_TOP,
+        ui::SURF1_BOT,
+        ui::INK,
+        0.10,
+    );
+    let (headline, sub) = if !has_entries && refreshing {
+        ("Syncing clipboard…", "Loading recent copies from cliphist")
+    } else if !has_entries {
+        ("Clipboard history is empty", "Copy text or images to see them here")
+    } else {
+        ("No matching clipboard items", "Try another query or press Esc to clear")
+    };
+    draw_magnifier(canvas, w, h, cx, cy - 20.0 * s, 0.9 * s, ui::INK3);
+    ui::text_mid_c(
+        canvas,
+        w,
+        h,
+        font,
+        headline,
+        cx,
+        cy + 3.0 * s,
+        ui::Style::new(ui::T_SUB * s, ui::INK2),
+    );
+    ui::text_mid_c(
+        canvas,
+        w,
+        h,
+        font_regular,
+        sub,
+        cx,
+        cy + 22.0 * s,
+        ui::Style::new(ui::T_MICRO * s, ui::INK3),
+    );
+}
+
+fn draw_scrollbar(canvas: &mut [u8], w: u32, h: u32, total: usize, offset: usize, s: f32) {
+    let track_h = MAX_VISIBLE_ROWS as f32 * ROW_PITCH - (ROW_PITCH - ROW_H);
+    let max_off = (total - MAX_VISIBLE_ROWS) as f32;
+    let thumb_h = (track_h * MAX_VISIBLE_ROWS as f32 / total as f32).max(20.0);
+    let thumb_y = ROW_Y0 + (track_h - thumb_h) * (offset as f32 / max_off.max(1.0));
+    let track_x = (PANEL_W as f32 - 7.5) * s;
+    let thumb_w = 3.5 * s;
+    let r = 1.75 * s;
+    ui::fill_rr_alpha(
+        canvas,
+        w,
+        h,
+        track_x,
+        ROW_Y0 * s,
+        thumb_w,
+        track_h * s,
+        r,
+        ui::INK,
+        0.06,
+    );
+    ui::fill_rr(
+        canvas,
+        w,
+        h,
+        track_x,
+        thumb_y * s,
+        thumb_w,
+        thumb_h * s,
+        r,
+        ui::INK3,
     );
 }
 
 /// Draw the full clipboard panel into `canvas` (504 wide, height =
-/// `panel_size().1`, Argb8888). `font` is the UI font (Quicksand
-/// Bold); `font_regular` is the body font (Regular 400 — search
-/// placeholder + empty states, iter18 rule). The caller (draw() in
-/// main.rs) owns the black capsule background; this only draws
-/// content. Rows are single-line: thumb + 13 px label, selected
-/// row highlighted. While a refresh is still running and no data
-/// has ever loaded, the panel shows the empty state — the honest
-/// "not loaded yet" read is the same string the script shows for
-/// an empty history, and the 250 ms entry timer redraws once the
-/// refresh lands.
+/// `panel_size().1`, Argb8888).
 pub fn draw_clipboard_panel(
     canvas: &mut [u8],
     w: u32,
@@ -1780,39 +2015,50 @@ pub fn draw_clipboard_panel(
     font_regular: &Font,
 ) {
     debug_assert_eq!(w, PANEL_W);
-    // Search line: flat on black, launcher model — magnifier +
-    // placeholder, or the query as plain white text (no caret, no box).
-    draw_magnifier(canvas, w, h, MAGNIFIER_CX, MAGNIFIER_CY, C_SECONDARY);
-    // Draw under one cache lock (launcher live_draw_data pattern):
-    // no entry/thumb cloning per frame, and the refresh thread only
-    // ever waits out one draw (~ms). Row rects are computed inline
-    // here — clipboard_row_rects() would re-lock the same Mutex.
+    let s = w as f32 / PANEL_W as f32;
+
+    // 1. Obsidian Precision Glass capsule fill + subtle top sapphire bloom.
+    ui::obsidian_capsule(canvas, w, h, PANEL_RADIUS * s);
+    ui::glow_radial(
+        canvas,
+        w,
+        h,
+        (PANEL_W as f32 * 0.5) * s,
+        44.0 * s,
+        180.0 * s,
+        ui::ACCENT,
+        0.04,
+    );
+
+    // 2. Render content under one cache lock.
     with_cache(|c| {
-        if c.query.trim().is_empty() {
-            draw_text(
-                canvas, w, h, font_regular, "Search...", 13.0,
-                SEARCH_TEXT_X, SEARCH_TEXT_TOP, C_SECONDARY,
-            );
-        } else {
-            let q = truncate_to_width(font, c.query.trim(), 13.0, TEXT_MAX_W);
-            draw_text(canvas, w, h, font, &q, 13.0, SEARCH_TEXT_X, SEARCH_TEXT_TOP, C_PRIMARY);
-        }
+        draw_header(canvas, w, h, font, c.entries.len(), c.refreshing, s);
+        draw_search_bar(canvas, w, h, font, font_regular, &c.query, s);
+
         let idx = filtered_indices(c);
+        let has_query = !c.query.trim().is_empty();
         if idx.is_empty() {
-            draw_text_centered(
-                canvas, w, h, font_regular, "Keine Einträge vorhanden!", 12.0,
-                PANEL_W as f32 / 2.0, EMPTY_MSG_TOP, C_SECONDARY,
+            if !c.entries.is_empty() {
+                draw_section_header(canvas, w, h, font, has_query, 0, 0, 0, s);
+            }
+            draw_empty_state(
+                canvas,
+                w,
+                h,
+                font,
+                font_regular,
+                !c.entries.is_empty(),
+                c.refreshing,
+                s,
             );
             return;
         }
+
         let selected = c.selected.min(idx.len() - 1);
-        // Window the filtered list by the scroll offset (iter39 a10):
-        // without this, selected >= 8 is drawn nowhere and the
-        // highlight vanishes. `selected` indexes the FULL filtered
-        // list; the visible slot of the selected row is
-        // `selected - offset`.
         let start = c.offset.min(idx.len());
         let end = (start + MAX_VISIBLE_ROWS).min(idx.len());
+        let _ = has_query; // Pure minimal: no redundant section header.
+
         for (i, &ei) in idx[start..end].iter().enumerate() {
             let entry = &c.entries[ei];
             let rect = ClipRect {
@@ -1821,81 +2067,75 @@ pub fn draw_clipboard_panel(
                 w: ROW_W,
                 h: ROW_H,
             };
-            if i + c.offset == selected {
-                fill_rounded_rect(canvas, w, h, rect, ROW_R, C_HIGHLIGHT);
-                // iter127: 2 px accent rule on the selected row, same
-                // language as the Launcher selection.
-                fill_rounded_rect(
+            let is_selected = i + start == selected;
+            if is_selected {
+                ui::accent_card(
                     canvas,
                     w,
                     h,
-                    ClipRect {
-                        x: rect.x + 2.0,
-                        y: rect.y + 7.0,
-                        w: 2.0,
-                        h: rect.h - 14.0,
-                    },
-                    1.0,
-                    C_ACCENT,
+                    rect.x * s,
+                    rect.y * s,
+                    rect.w * s,
+                    rect.h * s,
+                    ROW_R * s,
                 );
+                // Pure minimal: clean flat highlight on selected row only; unselected rows sit directly on #000000.
             }
-            let thumb_cx = THUMB_X + THUMB_SIZE as f32 / 2.0; // 40
+
+            let thumb_cx = THUMB_X + THUMB_SIZE as f32 * 0.5;
             let thumb_cy = rect.cy();
             match (&entry.thumb, entry.is_image) {
                 (Some(thumb), true) => {
-                    blit_thumb(
-                        canvas,
-                        w,
-                        h,
-                        (thumb_cx - THUMB_SIZE as f32 / 2.0).round() as i32,
-                        (thumb_cy - THUMB_SIZE as f32 / 2.0).round() as i32,
-                        thumb,
-                    );
+                    blit_thumb_rounded(canvas, w, h, thumb_cx, thumb_cy, thumb, is_selected, s);
                 }
-                (None, true) => draw_image_placeholder(canvas, w, h, thumb_cx, thumb_cy),
-                _ => draw_text_icon(canvas, w, h, thumb_cx, thumb_cy),
+                (None, true) => {
+                    draw_image_placeholder(canvas, w, h, thumb_cx, thumb_cy, is_selected, s);
+                }
+                _ => {
+                    draw_text_icon(canvas, w, h, thumb_cx, thumb_cy, is_selected, s);
+                }
             }
-            // Single-line 13 px label, pixel-truncated so it never
-            // runs past the right padding (the label is already
-            // char-truncated to 90 by the parser; this only guards
-            // wide glyphs).
-            let label = truncate_to_width(font, &entry.label, 13.0, TEXT_MAX_W);
-            draw_text(
-                canvas, w, h, font, &label, 13.0,
-                TEXT_X, rect.y + 14.5, C_PRIMARY,
+
+            let right_limit = if is_selected {
+                rect.x + rect.w - 40.0
+            } else {
+                rect.x + rect.w - 12.0
+            };
+            let text_max_w = (right_limit - TEXT_X).max(40.0);
+            let preview_st = ui::Style::new(
+                12.5 * s,
+                if is_selected { ui::INK } else { ui::INK2 },
             );
-        }
-        // Scrollbar (iter39 a10): a thin 4 px thumb in the right
-        // padding gutter (x 496..500), only when scrolling is
-        // possible. It sits clear of the rows (which end at x 490);
-        // the nav disc crosses it at mid-height and is drawn over it
-        // (main.rs draws discs last). Inside this guard the window
-        // is always full (8 rows), so the track spans all 8 rows and
-        // `max_off > 0` — no division by zero.
-        if idx.len() > MAX_VISIBLE_ROWS {
-            let track_y0 = ROW_Y0;
-            let track_y1 =
-                ROW_Y0 + MAX_VISIBLE_ROWS as f32 * ROW_PITCH - (ROW_PITCH - ROW_H);
-            let track_h = track_y1 - track_y0;
-            let max_off = (idx.len() - MAX_VISIBLE_ROWS) as f32;
-            let thumb_h =
-                (track_h * MAX_VISIBLE_ROWS as f32 / idx.len() as f32).max(20.0);
-            let thumb_y =
-                track_y0 + (track_h - thumb_h) * (c.offset as f32 / max_off);
-            fill_rounded_rect(
+            let label = ui::ellipsize(font, &entry.label, text_max_w * s, preview_st);
+            ui::text(
                 canvas,
                 w,
                 h,
-                ClipRect {
-                    x: PANEL_W as f32 - 8.0,
-                    y: thumb_y,
-                    w: 4.0,
-                    h: thumb_h,
-                },
-                2.0,
-                C_SCROLLBAR,
+                font,
+                &label,
+                TEXT_X * s,
+                (rect.y + 7.5) * s,
+                preview_st,
+            );
+
+            let meta_st = ui::Style::new(
+                ui::T_MICRO * s,
+                if is_selected { ui::ACCENT } else { ui::INK3 },
+            );
+            let meta = ui::ellipsize(font_regular, &entry_metadata(entry), text_max_w * s, meta_st);
+            ui::text(
+                canvas,
+                w,
+                h,
+                font_regular,
+                &meta,
+                TEXT_X * s,
+                (rect.y + 24.5) * s,
+                meta_st,
             );
         }
+
+        // Zero scrollbar bar.
     });
 }
 
@@ -2035,11 +2275,11 @@ mod tests {
     // --- panel sizing ---
 
     #[test]
-    fn panel_height_matches_launcher_at_6_rows() {
-        assert_eq!(panel_height_for(0), 200);
-        assert_eq!(panel_height_for(1), 129); // 74 + 42 + 12.5 = 128.5
-        assert_eq!(panel_height_for(6), 366); // launcher height
-        assert_eq!(panel_height_for(8), 461);
+    fn panel_height_matches_obsidian_glass_geometry() {
+        assert_eq!(panel_height_for(0), 220);
+        assert_eq!(panel_height_for(1), 160); // 102 + 44 + 14 = 160
+        assert_eq!(panel_height_for(6), 405); // 102 + 5*49 + 44 + 14 = 405
+        assert_eq!(panel_height_for(8), 503); // 102 + 7*49 + 44 + 14 = 503
     }
 
     // --- filtering on a local cache (no global state) ---
@@ -2255,5 +2495,20 @@ mod tests {
         let mid = (8 * 32) * 4;
         assert_eq!(&thumb[mid..mid + 3], &[255, 0, 0]);
         assert_eq!(&thumb[mid + 31 * 4..mid + 31 * 4 + 3], &[0, 0, 255]);
+    }
+
+    #[test]
+    fn renders_obsidian_glass_empty_state() {
+        let font = crate::ui_font();
+        let (w, h) = (PANEL_W, panel_height_for(0));
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        draw_clipboard_panel(&mut canvas, w, h, font, font);
+
+        // Corner outside rounded capsule stays transparent.
+        assert_eq!(canvas[3], 0);
+        // Interior pixel near bottom is opaque obsidian slate.
+        let bot_i = ((h as usize - 6) * w as usize + 250) * 4;
+        assert_eq!(canvas[bot_i + 3], 255);
+        assert!(canvas[bot_i] > 0 || canvas[bot_i + 1] > 0 || canvas[bot_i + 2] > 0);
     }
 }

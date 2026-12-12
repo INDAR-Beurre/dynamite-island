@@ -632,8 +632,69 @@ pub fn render_pill(
     }
 }
 
+pub struct Wave {
+    levels: [f32; 27],
+    age: f32,
+}
+
+impl Wave {
+    pub const fn new() -> Self {
+        Self { levels: [0.0; 27], age: 0.0 }
+    }
+
+    pub fn push(&mut self, values: [f32; 27]) {
+        self.age += 0.03;
+        for (level, sample) in self.levels.iter_mut().zip(values) {
+            let target = if sample.is_finite() { sample.clamp(0.0, 1.0) } else { 0.0 };
+            let response = if target > *level { 0.72 } else { 0.29 };
+            *level += (target - *level) * response;
+        }
+    }
+
+    pub fn draw(&self, canvas: &mut [u8], width: u32, height: u32, left: i32, top: i32, span: u32, tall: u32) {
+        let pitch = span as f32 * 0.76 / 19.0;
+        let stroke = (pitch * 0.56).min(tall as f32 * 0.11);
+        for index in 0..19 {
+            let offset = index as f32 - 9.0;
+            let position = (index as f32 * 26.0 / 18.0).round() as usize;
+            let energy = self.levels[position].sqrt();
+            let breath = (self.age * 4.0 - offset * 0.48).cos() * 0.5 + 0.5;
+            let entrance = if crate::cfg().anim_ms == 0 { 1.0 } else {
+                ((self.age - offset.abs() * 0.008) / 0.13).clamp(0.0, 1.0)
+            };
+            let envelope = 1.0 - 0.55 * (offset / 9.0).powi(2);
+            let amplitude = 0.025 + 0.06 * breath + 0.51 * energy;
+            let bar = stroke + tall as f32 * amplitude * envelope * entrance;
+            let ink = (110.0 + 55.0 * breath + 90.0 * energy) as u8;
+            crate::design::fill_rr(
+                canvas, width, height,
+                left as f32 + (span as f32 - stroke) * 0.5 + offset * pitch,
+                top as f32 + (tall as f32 - bar) * 0.5,
+                stroke, bar, stroke * 0.5, [ink; 3],
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wave_stays_inside_clock_pill() {
+        let state = crate::IslandState::Dictation;
+        assert_eq!(state.size(), crate::IslandState::Collapsed.size());
+        assert_eq!(state.radius(), crate::IslandState::Collapsed.radius());
+        let mut wave = super::Wave::new();
+        for _ in 0..20 { wave.push([1.0; 27]); }
+        let mut pixels = vec![0; 200 * 80 * 4];
+        wave.draw(&mut pixels, 200, 80, 24, 16, 152, 48);
+        assert!(pixels.iter().any(|byte| *byte > 0));
+        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+            if pixel[3] != 0 {
+                assert!((24..176).contains(&(index % 200)));
+                assert!((16..64).contains(&(index / 200)));
+            }
+        }
+    }
 
     use super::*;
 

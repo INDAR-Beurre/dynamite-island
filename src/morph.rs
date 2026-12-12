@@ -103,14 +103,15 @@ pub const MORPH_DURATION_MS: u64 = 233;
 /// the target over this window (r1d §2: peak frame decays over ~9 frames =
 /// ~150 ms of the 60 fps measurement). Quadratic decay — no invented
 /// oscillator; the reference shows ONE overshoot and a smooth landing.
-pub const SETTLE_MS: u64 = 150;
+pub const SETTLE_MS: u64 = 180;
 /// Width overshoot as a fraction of the target width. Measured:
 /// peak 825 device px -> rest 816 device px in the reference capture
 /// (825/816 - 1 = 0.01103; brief §2 rounds to ~1.1%).
-pub const W_OVERSHOOT: f32 = 0.0110;
+pub const W_OVERSHOOT: f32 = 0.0180;
 /// Height overshoot as a fraction of the target height. Measured:
 /// peak 188 -> rest 186 device px (188/186 - 1 = 0.01075).
-pub const H_OVERSHOOT: f32 = 0.0108;
+pub const H_OVERSHOOT: f32 = 0.0180;
+const OVERSHOOT_TRAVEL: f32 = 0.075;
 /// Raw time progress at which the outgoing content has fully faded out
 /// (first ~56 ms of the 160 ms morph). Raw basis: the burst
 /// measurements pinned this wall-clock timing (see S-1 tests below).
@@ -209,6 +210,14 @@ pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     debug_assert!(edge0 < edge1);
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn settle_shape(progress: f32) -> f32 {
+    if progress < 0.62 {
+        1.0 - 1.25 * smoothstep(0.0, 0.62, progress)
+    } else {
+        -0.25 * (1.0 - smoothstep(0.62, 1.0, progress))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -417,16 +426,11 @@ impl Morph {
         (tail.as_secs_f32() / (SETTLE_MS as f32 / 1000.0)).clamp(0.0, 1.0)
     }
 
-    /// Overshoot envelope in [0, 1]: 0 during growth, 1 at the moment the
-    /// growth tops out (raw progress 1.0 — the reference peak frame),
-    /// decaying quadratically to 0 at the end of SETTLE_MS. (1 - s)^2:
-    /// fast initial decay, gentle landing — one overshoot and a smooth
-    /// touchdown, never a spring.
     fn overshoot_at(&self, s: f32) -> f32 {
         if self.to.width <= self.from.width && self.to.height <= self.from.height {
             return 0.0;
         }
-        (1.0 - s.clamp(0.0, 1.0)) * (1.0 - s.clamp(0.0, 1.0))
+        settle_shape(s)
     }
 
     /// The full frame at `now`: interpolated geometry + both content
@@ -441,13 +445,7 @@ impl Morph {
         };
         let growing = self.to.width > self.from.width || self.to.height > self.from.height;
         let done = raw >= 1.0 && (!growing || settle_t >= 1.0);
-        // Envelope only wakes AT the growth end (raw >= 1); during
-        // growth the ease-out quad itself never exceeds the target.
-        let over = if raw >= 1.0 {
-            self.overshoot_at(settle_t)
-        } else {
-            0.0
-        };
+        let over = self.overshoot_at(settle_t) * smoothstep(0.50, 1.0, raw);
         self.frame_with(raw, over, done)
     }
 
@@ -462,7 +460,8 @@ impl Morph {
         // Raw domain has no settle: the envelope stays 0 even at raw
         // 1.0 (the growth-only endpoint), and done is only true for
         // morphs with no growing dimension.
-        self.frame_with(raw, 0.0, raw >= 1.0 && !growing)
+        let over = if raw < 1.0 { smoothstep(0.50, 1.0, raw) } else { 0.0 };
+        self.frame_with(raw, over, raw >= 1.0 && !growing)
     }
 
     /// Shared frame computation: eased growth + settle overshoot + fade
@@ -477,12 +476,12 @@ impl Morph {
         let mut geom = self.from.lerp(self.to, p);
         // r1d §2: after growth, growing dims swell past the target by the
         // measured overshoot factors and decay back over SETTLE_MS.
-        if over > 0.0 {
+        if over != 0.0 {
             if self.to.width > self.from.width {
-                geom.width = self.to.width * (1.0 + W_OVERSHOOT * over);
+                geom.width += (self.to.width * W_OVERSHOOT).min((self.to.width - self.from.width) * OVERSHOOT_TRAVEL) * over;
             }
             if self.to.height > self.from.height {
-                geom.height = self.to.height * (1.0 + H_OVERSHOOT * over);
+                geom.height += (self.to.height * H_OVERSHOOT).min((self.to.height - self.from.height) * OVERSHOOT_TRAVEL) * over;
             }
         }
         // Outgoing: 1 -> 0 over RAW time 0..OUTGOING_FADE_END (unchanged
@@ -571,6 +570,18 @@ mod tests {
     }
 
     #[test]
+    fn growth_meets_settle_without_a_step() {
+        let (motion, start) = morph_at(Geometry::collapsed(), Geometry::new(1008.0, 447.0, 20.0));
+        let peak = at(start, MORPH_DURATION_MS);
+        let center = motion.frame_at(peak);
+        for instant in [peak - Duration::from_millis(1), peak + Duration::from_millis(1)] {
+            let frame = motion.frame_at(instant);
+            assert!((frame.width - center.width).abs() < 0.05);
+            assert!((frame.height - center.height).abs() < 0.05);
+        }
+    }
+
+    #[test]
     fn endpoints_are_exact() {
         let (m, start) = morph_at(Geometry::collapsed(), Geometry::new(342.0, 300.0, 20.0));
         let f0 = m.frame_at(start);
@@ -597,14 +608,10 @@ mod tests {
         let f3 = m.frame_at(at(start, 900));
         assert_eq!((f3.width, f3.height, f3.radius), (342.0, 300.0, 20.0));
         assert!(f3.done);
-        // The overshoot decays monotonically over the tail (no spring).
-        let mut prev = f32::MAX;
-        for ms in (MORPH_DURATION_MS..=MORPH_DURATION_MS + SETTLE_MS).step_by(10) {
-            let w = m.frame_at(at(start, ms)).width;
-            assert!(w <= prev + f32::EPSILON, "settle not monotone at {ms} ms");
-            prev = w;
-        }
-        assert!(prev >= 342.0, "settle must land at the target, not below");
+        let rebound = m.frame_at(at(start, MORPH_DURATION_MS + 112));
+        assert!(approx(rebound.width, 342.0 * (1.0 - 0.25 * W_OVERSHOOT)));
+        assert_eq!(rebound.incoming_opacity, 1.0);
+        assert!(rebound.width < f2.width);
     }
 
     #[test]

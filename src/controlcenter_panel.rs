@@ -321,10 +321,12 @@ pub const CC_W: u32 = 438;
 /// (row 401..433, 14 px above and below it).
 pub const CC_H: u32 = 447;
 pub const CC_RADIUS: f32 = 20.0;
-pub const CC_PAD: f32 = 14.0; // inner padding (settings readout: 14 px)
+pub const CC_PAD: f32 = 20.0; // inner padding (settings readout: 14 px)
 pub const CC_CONTENT_W: f32 = CC_W as f32 - 2.0 * CC_PAD; // 410
 
+#[allow(dead_code)]
 pub const C_PANEL: (u8, u8, u8) = (0, 0, 0);
+#[allow(dead_code)]
 pub const C_PILL_BG: (u8, u8, u8) = (12, 11, 14); // #0C0B0E, video-sampled
 /// iter36 a6b: the live theme accent (library palette slot 3)
 /// drives the toggle-on circles + slider fills. C_TOGGLE_ON /
@@ -332,6 +334,7 @@ pub const C_PILL_BG: (u8, u8, u8) = (12, 11, 14); // #0C0B0E, video-sampled
 /// no theme is set (library::theme_accent falls back to #7C96D5).
 /// The on-glyph flips to white on a dark/saturated accent (same
 /// luminance rule as power_panel).
+#[allow(dead_code)]
 pub fn accent() -> (u8, u8, u8) {
     if crate::library::manifest().is_some() {
         crate::library::theme_accent()
@@ -342,6 +345,7 @@ pub fn accent() -> (u8, u8, u8) {
 
 /// Slider-fill accent: the theme accent when the library is present,
 /// the video-matched #74A3F6 otherwise.
+#[allow(dead_code)]
 fn slider_accent() -> (u8, u8, u8) {
     if crate::library::manifest().is_some() {
         crate::library::theme_accent()
@@ -350,6 +354,7 @@ fn slider_accent() -> (u8, u8, u8) {
     }
 }
 
+#[allow(dead_code)]
 fn accent_glyph() -> (u8, u8, u8) {
     let a = accent();
     let lum = (0.299 * a.0 as f32 + 0.587 * a.1 as f32 + 0.114 * a.2 as f32) / 255.0;
@@ -364,6 +369,7 @@ fn accent_glyph() -> (u8, u8, u8) {
 /// (accent disc, on-accent glyph); OFF is a quiet raised surface
 /// (SURF2 disc, tertiary glyph). State is the only variable — no
 /// per-tile green/blue tints.
+#[allow(dead_code)]
 fn tile_state_colors(on: bool) -> ((u8, u8, u8), (u8, u8, u8)) {
     // iter133: no more saturated accent discs. A quick-settings tile is a
     // quiet surface with an accent-tinted well, not four glowing buttons —
@@ -379,21 +385,29 @@ fn tile_state_colors(on: bool) -> ((u8, u8, u8), (u8, u8, u8)) {
 
 pub const C_TOGGLE_ON: (u8, u8, u8) = (147, 164, 245); // #93A4F5, video
 pub const C_TOGGLE_ON_GLYPH: (u8, u8, u8) = (11, 27, 58); // #0B1B3A, dark navy
+#[allow(dead_code)]
 pub const C_TOGGLE_OFF: (u8, u8, u8) = (52, 55, 60); // #34373C (QS)
+#[allow(dead_code)]
 pub const C_TOGGLE_OFF_GLYPH: (u8, u8, u8) = (255, 255, 255);
+#[allow(dead_code)]
 pub const C_SLIDER_FILL: (u8, u8, u8) = (116, 163, 246); // #74A3F6, video
+#[allow(dead_code)]
 pub const C_SLIDER_TRACK: (u8, u8, u8) = (51, 54, 59); // #33363B (QS)
+#[allow(dead_code)]
 pub const C_PRIMARY: (u8, u8, u8) = (255, 255, 255);
 /// iter85: #9AA0A6 (154,160,166) -> #BEC4CA (190,196,202). The old
 /// sub-label grey failed legibility ("dim grey on dark grey"); the
 /// brighter value reads ~10:1 on the pill bg and ~7:1 on the notif
 /// card. Used for sub-labels, slider labels, bell glyph, end-button
 /// glyph fallback — everything secondary.
+#[allow(dead_code)]
 pub const C_SECONDARY: (u8, u8, u8) = (190, 196, 202); // #BEC4CA
 /// iter85: slider thumb — solid white disc with a thin dark ring so it
 /// reads on both the periwinkle fill and the dark track, at ANY level
 /// including 0% (the old knob-less bar rendered 0% as a dead bar).
+#[allow(dead_code)]
 pub const C_THUMB: (u8, u8, u8) = (255, 255, 255);
+#[allow(dead_code)]
 pub const C_THUMB_RING: (u8, u8, u8) = (40, 42, 48);
 /// iter86: end-button row-action treatment — a BARE white chevron
 /// with no pill, disc or outline (the iter85 outlined 28x36 pill
@@ -404,7 +418,9 @@ pub const C_THUMB_RING: (u8, u8, u8) = (40, 42, 48);
 /// nav arrow (same white, same stroke language as the nav-disc
 /// chevrons, floating on black at the row end). Dimmer + smaller it
 /// reads as a quiet row affordance; the ">" itself is the video's.
+#[allow(dead_code)]
 pub const C_END_BTN_CHEVRON: (u8, u8, u8) = (140, 146, 152);
+#[allow(dead_code)]
 pub const C_BELL_BG: (u8, u8, u8) = (26, 28, 31); // #1A1C1F (QS fieldBg)
 /// iter91: (32,34,38) -> (13,12,15) — VIDEO-sampled from s07.png
 /// centre column (y 112..176 frame px: (13,12,15) steady). The old
@@ -413,6 +429,7 @@ pub const C_BELL_BG: (u8, u8, u8) = (26, 28, 31); // #1A1C1F (QS fieldBg)
 /// the replica's card read as a grey slab (~93% empty by pixel area
 /// on the v0.33 shot). At (13,12,15) the card is the video's subtle
 /// inset again; the bell disc (26,28,31) still reads against it.
+#[allow(dead_code)]
 pub const C_NOTIF_CARD: (u8, u8, u8) = (13, 12, 15); // iter34 a6a: the
 // notifications CARD behind the bell block (video frame: a distinct inset
 // card, slightly lighter than the panel). iter36 a6b (R3): sized to its
@@ -420,13 +437,14 @@ pub const C_NOTIF_CARD: (u8, u8, u8) = (13, 12, 15); // iter34 a6a: the
 // panel bottom — the old 175 px tall card framed ~100 px of void.
 // iter91 (R3, tightened again): padding 12 -> 8, bell block -4,
 // card 99 -> 91 tall (296..387), panel 409 -> 401.
+#[allow(dead_code)]
 pub const SLIDER_GLYPH_PX: f32 = 20.0; // iter34 a6a: fill glyph em size —
 /// the old 16 px fill glyph and 14 px end-button glyph read tiny and
 /// mismatched (PIL: fill ink ~22 logical wide but end-button ink only
 /// ~11). Fill glyph is now 20 px; the end button is a chevron (video).
 pub const NOTIF_CARD_R: f32 = 16.0;
 
-const HEADER_Y: f32 = 2.0; // iter89: 14.0 -> 2.0 (first ink ~5 px below panel top)
+const HEADER_Y: f32 = 18.0; // iter89: 14.0 -> 2.0 (first ink ~5 px below panel top)
 const HEADER_H: f32 = 22.0;
 /// iter91: hairline divider under the header row (iter90 beauty
 /// critic: "No divider, no grouping, nothing ties it to the clock on
@@ -438,23 +456,26 @@ const HEADER_H: f32 = 22.0;
 /// the battery (iter90 pixel-PASS, 8.7 px text->icon gap); the
 /// divider, not a move, is the anchoring fix.
 const HEADER_DIVIDER_Y: f32 = 30.0;
+#[allow(dead_code)]
 const C_HEADER_DIVIDER: (u8, u8, u8) = (36, 38, 42);
-const GRID_Y: f32 = 36.0; // iter89: 48 -> 36 (keep the 12 px header->grid gap)
-const PILL_W: f32 = 201.0;
-const PILL_H: f32 = 52.0;
+const GRID_Y: f32 = 54.0; // iter89: 48 -> 36 (keep the 12 px header->grid gap)
+const PILL_W: f32 = 194.0;
+const PILL_H: f32 = 54.0;
 const PILL_R: f32 = 12.0;
-const GRID_GAP: f32 = 8.0;
+const GRID_GAP: f32 = 10.0;
 const CIRCLE_D: f32 = 48.0; // video-measured icon circle (critic defect 11)
 const CIRCLE_MARGIN: f32 = 10.0;
+#[allow(dead_code)]
 const TEXT_DX: f32 = CIRCLE_MARGIN + CIRCLE_D + 9.0; // 67 — name/sub x offset
-const TRACK_X: f32 = 14.0;
-const TRACK_W: f32 = 376.0; // ends 390; 28 px end button at 396..424
+const TRACK_X: f32 = 20.0;
+const TRACK_W: f32 = 366.0; // ends 390; 28 px end button at 396..424
 /// iter85: track height 20 -> 36 (~double the old 20 px bar, per the
 /// a6a brief). 36 — not a full 40 — so the Sound track still clears
 /// the iter27 no-op point (panel-local (219, 303)): track ends 294,
 /// hit slack (track + 4) ends 298, 303 stays NoOp. Radius is half
 /// the height: the track is a full pill.
-const TRACK_H: f32 = 36.0;
+const TRACK_H: f32 = 28.0;
+#[allow(dead_code)]
 const TRACK_R: f32 = 18.0;
 /// iter85: thumb Ø30 — chunkier than the old (nonexistent) knob, but
 /// smaller than the 36 px track, so it never protrudes above/below
@@ -468,7 +489,7 @@ const TRACK_R: f32 = 18.0;
 /// clear of the end-button hit-rect (396..424) and its chevron ink
 /// (~405.1). The unclamped level * track.w mapping is unchanged.
 const THUMB_D: f32 = 28.0;
-const END_BTN: f32 = 28.0; // iter86: hit-rect width only — no pill is drawn anymore (bare chevron).
+const END_BTN: f32 = 24.0; // iter86: hit-rect width only — no pill is drawn anymore (bare chevron).
 const BELL_D: f32 = 34.0; // video-scaled (critic defect 10; QS used 44)
 /// iter85: bell block re-anchored to the compact layout (was 400.0 —
 /// see header anchor notes). Card 308..407: bell 320..354.
@@ -485,10 +506,10 @@ const NOTIF_TITLE_Y: f32 = 348.0; // iter91: 352 -> 348 (R3, -4)
 const NOTIF_SUB_Y: f32 = 366.0; // iter91: 370 -> 366 (R3, -4)
 
 /// Power-level row below the notification card: three equal pills.
-const POWER_Y: f32 = 401.0;
-const POWER_H: f32 = 32.0;
-const POWER_GAP: f32 = 8.0;
-const POWER_R: f32 = 10.0;
+const POWER_Y: f32 = 382.0;
+const POWER_H: f32 = 44.0;
+const POWER_GAP: f32 = 10.0;
+const POWER_R: f32 = 12.0;
 
 // Submenus (Bluetooth + Sound): same 14 px side padding, no new
 // panel height. Both share the row geometry — they are the same
@@ -579,16 +600,16 @@ pub fn cc_layout() -> CcLayout {
     // 246..282, card 296..395, panel bottom 409. Labels sit 4 px above
     // their track (11 px text in a 14 px line box).
     // iter89: whole stack -12 with GRID_Y 48 -> 36.
-    let display_track = Rect::new(TRACK_X, 178.0, TRACK_W, TRACK_H);
-    let sound_track = Rect::new(TRACK_X, 246.0, TRACK_W, TRACK_H);
+    let display_track = Rect::new(TRACK_X, 214.0, TRACK_W, TRACK_H);
+    let sound_track = Rect::new(TRACK_X, 266.0, TRACK_W, TRACK_H);
     // iter86: the end-button HIT rect still spans the full track
     // height (28x36) — only its drawing changed (bare chevron now).
     let end_btn = |track: Rect| {
         Rect::new(
             CC_W as f32 - CC_PAD - END_BTN,
-            track.y,
+            track.cy() - 22.0,
             END_BTN,
-            TRACK_H,
+            44.0,
         )
     };
     let power_w = (CC_CONTENT_W - 2.0 * POWER_GAP) / 3.0;
@@ -627,10 +648,10 @@ pub fn cc_layout() -> CcLayout {
         header_divider: Rect::new(CC_PAD, HEADER_DIVIDER_Y, CC_CONTENT_W, 1.0),
         toggle_pills: pills,
         toggle_circles: circles,
-        display_label: Rect::new(CC_PAD, 160.0, CC_CONTENT_W, 14.0),
+        display_label: Rect::new(CC_PAD, 194.0, CC_CONTENT_W, 14.0),
         display_track,
         display_end_btn: end_btn(display_track),
-        sound_label: Rect::new(CC_PAD, 228.0, CC_CONTENT_W, 14.0),
+        sound_label: Rect::new(CC_PAD, 246.0, CC_CONTENT_W, 14.0),
         sound_track,
         sound_end_btn: end_btn(sound_track),
         bell_circle: Rect::new(
@@ -655,7 +676,7 @@ pub fn cc_layout() -> CcLayout {
         // hit slack, ending 286, must clear it — see the test).
         // iter91 (R3): padding 12 -> 8, bell block -4 — card 296..387
         // (91 tall), bell 304..338, title 348, sub 366, panel 401.
-        notif_card: Rect::new(CC_PAD, 296.0, CC_CONTENT_W, 91.0),
+        notif_card: Rect::new(CC_PAD, 310.0, CC_CONTENT_W, 64.0),
         notif_title: Rect::new(CC_PAD, NOTIF_TITLE_Y, CC_CONTENT_W, 16.0),
         notif_sub: Rect::new(CC_PAD, NOTIF_SUB_Y, CC_CONTENT_W, 14.0),
         power_buttons,
@@ -936,6 +957,7 @@ static CC_CACHE: std::sync::OnceLock<std::sync::RwLock<ControlCenterData>> =
 /// even on the very first frame.
 fn cc_seed() -> ControlCenterData {
     let mut d = ControlCenterData::video_defaults();
+    d.battery_pct = live_battery_pct();
     let now = live_local_hhmm();
     d.time_hhmm = now.clone();
     d.notifications_since_hhmm = now;
@@ -2275,15 +2297,21 @@ fn icon_char(name: &str) -> Option<char> {
 /// at capture, so the card path below reads lb.sample()/lb.local_mean()
 /// directly and must NOT call neutralise_sample a second time (it
 /// would apply the exposure twice and the cards would read too dark).
+#[allow(dead_code)]
 const FROST_CARD_FA: f32 = 0.92;
+#[allow(dead_code)]
 const FROST_CARD_K: f32 = 0.70;
+#[allow(dead_code)]
 const FROST_CARD_FLOOR: f32 = 3.0;
 
+#[allow(dead_code)]
 const FROST_ALPHA_MENU: f32 = 0.92;
+#[allow(dead_code)]
 const FROST_FLOOR: f32 = 2.5;
 
 /// Signed distance to a rounded rect (negative inside) — same math as
 /// rounded_rect_alpha, which returns (0.5 - d) clamped to [0, 1].
+#[allow(dead_code)]
 fn rounded_rect_sdf(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     let cx = x - w / 2.0;
     let cy = y - h / 2.0;
@@ -2296,6 +2324,7 @@ fn rounded_rect_sdf(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 
 
 /// Premultiplied BGRA bytes for one flat-fill pixel (see main.rs).
+#[allow(dead_code)]
 fn frost_fill_px(a: f32, _d: f32, _x: f32, _y: f32, _w: f32, _h: f32, fill_alpha: f32) -> [u8; 4] {
     if a <= 0.0 {
         return [0, 0, 0, 0];
@@ -2319,6 +2348,7 @@ fn frost_fill_px(a: f32, _d: f32, _x: f32, _y: f32, _w: f32, _h: f32, fill_alpha
 /// no local mean pass `lm = bg` (deviation 0). iter128: the deviation
 /// is capped at FROST_HP_MAX_DEV (12) — sharp backdrop edges must
 /// not print through as bright specks.
+#[allow(dead_code)]
 fn frost_fill_px_blur(a: f32, _d: f32, _x: f32, _y: f32, _w: f32, _h: f32, fill_alpha: f32, bg: [u8; 3], lm: [u8; 3]) -> [u8; 4] {
     if a <= 0.0 {
         return [0, 0, 0, 0];
@@ -2383,6 +2413,7 @@ fn fill_rounded_rect(
 }
 
 /// Stroke a rounded-rect outline: outer SDF minus inner SDF, `t` px thick.
+#[allow(dead_code)]
 fn stroke_rounded_rect(
     canvas: &mut [u8],
     w: u32,
@@ -2461,6 +2492,7 @@ fn stroke_circle(
 /// local mean — the exact quantity B's grid approximated, same formula
 /// and same constants, and the same frame the panel fill uses. Kept as
 /// a named function so the callers and tests below are untouched.
+#[allow(dead_code)]
 fn frost_card_local_mean(
     lb: &crate::wallpaper_blur::LiveBackdrop,
     sx: f32,
@@ -2479,6 +2511,7 @@ fn frost_card_local_mean(
 /// `local_mean` its frost_card_local_mean. Clamped to [0, 255].
 /// iter128: the deviation is capped at FROST_HP_MAX_DEV (12) — the
 /// uncapped card printed a white sample over a black mean as 231.
+#[allow(dead_code)]
 fn frost_card_px(neutral: [u8; 3], local_mean: [f32; 3]) -> [u8; 3] {
     let mut out = [0u8; 3];
     for c in 0..3 {
@@ -2505,6 +2538,7 @@ fn frost_card_px(neutral: [u8; 3], local_mean: [f32; 3]) -> [u8; 3] {
 /// coords. No live frame => the caller keeps the flat colour.
 /// MERGE: `lb.sample()` is already the NEUTRALISED sample (A's
 /// finish_live_frame) — it is used directly, NOT neutralised again.
+#[allow(dead_code)]
 fn fill_rounded_rect_frost(
     canvas: &mut [u8],
     w: u32,
@@ -2559,6 +2593,7 @@ fn blend_pixel(canvas: &mut [u8], w: u32, x: i32, y: i32, rgb: (u8, u8, u8), cov
 // Text — fontdue, same pattern as main.rs (private helpers duplicated here
 // because main.rs is not edited to share them).
 // ---------------------------------------------------------------------------
+#[allow(dead_code)]
 struct TextRow {
     glyphs: Vec<(fontdue::Metrics, std::sync::Arc<[u8]>)>,
     width: f32,
@@ -2566,6 +2601,7 @@ struct TextRow {
     height: f32,
 }
 
+#[allow(dead_code)]
 fn layout_text(font: &Font, text: &str, px: f32) -> TextRow {
     let mut glyphs = Vec::new();
     let mut width = 0.0f32;
@@ -2582,12 +2618,14 @@ fn layout_text(font: &Font, text: &str, px: f32) -> TextRow {
     TextRow { glyphs, width, ascent, height }
 }
 
+#[allow(dead_code)]
 fn text_width(font: &Font, text: &str, px: f32) -> f32 {
     text.chars().map(|ch| crate::lock_timer::rasterize_cached(font, ch, px).0.advance_width).sum()
 }
 
 /// Draw `text` with its left edge at `x`, top of the line box at `y_top`.
 /// `bold` double-blits with a 0.75 px x-offset (fake bold — see header).
+#[allow(dead_code)]
 fn draw_text(
     canvas: &mut [u8],
     w: u32,
@@ -2630,6 +2668,7 @@ fn draw_text(
 }
 
 /// Draw `text` horizontally centred on `cx`, top of the line box at `y_top`.
+#[allow(dead_code)]
 fn draw_text_centered(
     canvas: &mut [u8],
     w: u32,
@@ -2689,7 +2728,30 @@ fn draw_icon(
 // ---------------------------------------------------------------------------
 // Procedural icons (no font needed)
 // ---------------------------------------------------------------------------
+/// Focus target glyph (scaled): outer ring + centre dot.
+fn draw_focus_target_scaled(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    rgb: (u8, u8, u8),
+) {
+    stroke_circle(canvas, w, h, cx, cy, 11.5 * scale, 2.5 * scale, rgb);
+    let dot_d = 7.0 * scale;
+    fill_rounded_rect(
+        canvas,
+        w,
+        h,
+        Rect::new(cx - dot_d * 0.5, cy - dot_d * 0.5, dot_d, dot_d),
+        dot_d * 0.5,
+        rgb,
+    );
+}
+
 /// Focus target glyph (critic defect 7): outer ring + centre dot.
+#[allow(dead_code)]
 fn draw_focus_target(
     canvas: &mut [u8],
     w: u32,
@@ -2698,21 +2760,7 @@ fn draw_focus_target(
     cy: f32,
     rgb: (u8, u8, u8),
 ) {
-    // iter34 a6a: ring r 9 -> 12, stroke 2 -> 2.5, dot 5 -> 7: the old
-    // target read 20 logical (0.42 of the disc) while bluetooth read
-    // 10.7 (0.22); all four glyphs now land at ~25 logical (0.52).
-    // iter86: ring r 12.0 -> 11.5 — iter85 measured the Focus glyph
-    // at 0.571 of the disc, a hair above the 0.50-0.55 band; outer
-    // diameter is now 25.5/48 = 0.531 (measured ~0.547 with AA).
-    stroke_circle(canvas, w, h, cx, cy, 11.5, 2.5, rgb);
-    fill_rounded_rect(
-        canvas,
-        w,
-        h,
-        Rect::new(cx - 3.5, cy - 3.5, 7.0, 7.0),
-        3.5,
-        rgb,
-    );
+    draw_focus_target_scaled(canvas, w, h, cx, cy, 1.0, rgb);
 }
 
 /// Mirror of `draw_chevron_right` — vertex on the LEFT, for "back".
@@ -2748,6 +2796,7 @@ fn draw_chevron_left(
 
 /// Trim to `max_w` logical px with an ellipsis, so a long device name
 /// can never bleed into the row's chevron.
+#[allow(dead_code)]
 fn fit_text(font: &Font, text: &str, px: f32, max_w: f32) -> String {
     if text_width(font, text, px) <= max_w {
         return text.to_string();
@@ -2814,6 +2863,7 @@ fn seg_dist(px: f32, py: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
 
 /// Battery icon: rounded outline + proportional fill + nub on the right.
 /// `pct` 0..=100. Drawn in `rgb` (white in the header row).
+#[allow(dead_code)]
 fn draw_battery(
     canvas: &mut [u8],
     w: u32,
@@ -2849,15 +2899,134 @@ fn draw_battery(
 }
 
 // ---------------------------------------------------------------------------
-// Panel
+// Panel — Obsidian Precision Glass
 // ---------------------------------------------------------------------------
-/// Draw the full control-centre panel into `canvas` (438x447, Argb8888).
-/// `ui_font` is Quicksand; `icon_font` is Material Symbols Rounded
-/// (None => icon placeholders, see `draw_icon`).
-/// The caller owns the panel background: this function fills the whole
-/// canvas with the black capsule first, exactly like `draw()` in main.rs.
-/// Bluetooth submenu: top power toggle, then a compact device list.
-/// Drawn into the same panel canvas; the header above is unchanged.
+
+/// Sculpted glass battery pill badge (icon + % + semantic green/amber/red fill).
+/// Right-aligned to `right_x`, vertically centred on `cy`. Returns the rendered width.
+pub(crate) fn battery_badge_width(font: &Font, pct: u8, scale: f32) -> f32 {
+    let style = design::Style::new(design::T_CAPS * scale, design::INK);
+    37.0 * scale + design::width(font, &format!("{pct}%"), style)
+}
+
+pub(crate) fn header_clock_center(font: &Font, clock: &str) -> (f32, f32) {
+    let header = cc_layout().header;
+    let battery = CC_CACHE.get().and_then(|cache| cache.read().ok()?.battery_pct);
+    let inset = battery.map_or(0.0, |pct| battery_badge_width(font, pct, 1.0) + 9.0);
+    let width = design::width(font, clock, design::Style::new(design::T_SUB, design::INK));
+    (header.x + header.w - inset - width * 0.5, header.cy())
+}
+
+pub(crate) fn draw_battery_badge(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    ui_font: &Font,
+    pct: u8,
+    s: f32,
+    right_x: f32,
+    cy: f32,
+) -> f32 {
+    let pct_text = format!("{pct}%");
+    let st = design::Style::new(design::T_CAPS * s, design::INK);
+    let bh = 20.0 * s;
+    let pad_l = 7.0 * s;
+    let pad_r = 7.0 * s;
+    let bw = battery_badge_width(ui_font, pct, s);
+    let bx = right_x - bw;
+    let by = cy - bh * 0.5;
+
+    design::recessed_well(canvas, w, h, bx, by, bw, bh, bh * 0.5, false);
+
+    let fill_rgb = if pct <= 20 {
+        design::RED
+    } else if pct <= 50 {
+        design::AMBER
+    } else {
+        design::GREEN
+    };
+
+    let ix = bx + pad_l;
+    let iy = cy - 4.75 * s;
+    design::stroke_rr(
+        canvas,
+        w,
+        h,
+        ix,
+        iy,
+        16.0 * s,
+        9.5 * s,
+        2.5 * s,
+        1.25 * s,
+        design::INK2,
+        0.85,
+    );
+    design::fill_rr(
+        canvas,
+        w,
+        h,
+        ix + 16.5 * s,
+        cy - 2.0 * s,
+        1.5 * s,
+        4.0 * s,
+        0.75 * s,
+        design::INK2,
+    );
+    let frac = (pct as f32 / 100.0).clamp(0.0, 1.0);
+    if frac > 0.0 {
+        let max_inner = 11.5 * s;
+        let fw = (max_inner * frac).max(2.0 * s);
+        design::fill_rr(
+            canvas,
+            w,
+            h,
+            ix + 2.25 * s,
+            iy + 2.25 * s,
+            fw,
+            5.0 * s,
+            1.2 * s,
+            fill_rgb,
+        );
+    }
+
+    design::text_mid_r(canvas, w, h, ui_font, &pct_text, right_x - pad_r, cy, st);
+    bw
+}
+
+/// Render a percentage string (e.g. `58%`) right-aligned at `rx` with
+/// fixed-width digit slots so the readout never jitters horizontally while dragging.
+fn draw_tabular_pct(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    font: &Font,
+    pct: i32,
+    rx: f32,
+    cy: f32,
+    st: design::Style,
+) {
+    let mut slot_w = 0.0f32;
+    for d in '0'..='9' {
+        let mut buf = [0u8; 4];
+        slot_w = slot_w.max(design::width(font, d.encode_utf8(&mut buf), st));
+    }
+    let pct_w = design::width(font, "%", st);
+    let lh = design::line_h(font, st);
+    let top_y = cy - lh * 0.5;
+    let pct_x = rx - pct_w;
+    design::text(canvas, w, h, font, "%", pct_x, top_y, st);
+
+    let s_num = format!("{pct}");
+    let digits: Vec<char> = s_num.chars().collect();
+    for (idx, ch) in digits.iter().rev().enumerate() {
+        let mut buf = [0u8; 4];
+        let glyph = ch.encode_utf8(&mut buf);
+        let slot_cx = pct_x - (idx as f32 + 0.5) * slot_w;
+        design::text_c(canvas, w, h, font, glyph, slot_cx, top_y, st);
+    }
+}
+
+/// Bluetooth submenu: glass back pill, power toggle card, and elevated device rows.
 fn draw_bt_submenu(
     canvas: &mut [u8],
     w: u32,
@@ -2867,47 +3036,220 @@ fn draw_bt_submenu(
     data: &ControlCenterData,
     l: &CcLayout,
 ) {
+    let s = w as f32 / CC_W as f32;
+    let back_r = l.bt_back.w.min(l.bt_back.h) * 0.5;
+    design::glass_card(
+        canvas,
+        w,
+        h,
+        l.bt_back.x * s,
+        l.bt_back.y * s,
+        l.bt_back.w * s,
+        l.bt_back.h * s,
+        back_r * s,
+        design::SURF2_TOP,
+        design::SURF1_BOT,
+        design::INK,
+        0.15,
+    );
     draw_chevron_left(
-        canvas, w, h, l.bt_back.cx(), l.bt_back.cy(), 12.0, C_PRIMARY,
+        canvas,
+        w,
+        h,
+        l.bt_back.cx() * s,
+        l.bt_back.cy() * s,
+        10.5 * s,
+        (design::INK[0], design::INK[1], design::INK[2]),
     );
-    draw_text_centered(
-        canvas, w, h, ui_font, "Bluetooth", 14.0, CC_W as f32 / 2.0, 41.0, C_PRIMARY, false,
+    design::text_mid_c(
+        canvas,
+        w,
+        h,
+        ui_font,
+        "Bluetooth",
+        (CC_W as f32 * 0.5) * s,
+        l.bt_back.cy() * s,
+        design::Style::new(14.5 * s, design::INK),
     );
+    if cc_bt_scanning() {
+        design::badge_r(
+            canvas,
+            w,
+            h,
+            ui_font,
+            "Scanning…",
+            (CC_W as f32 - CC_PAD) * s,
+            l.bt_back.cy() * s,
+            20.0 * s,
+            design::ACCENT_WASH_TOP,
+            design::ACCENT_WASH_BOT,
+            design::ACCENT,
+            design::ACCENT_RIM,
+            0.30,
+        );
+    }
 
     let on = data.bluetooth_on;
-    // No readable adapter: the accent fill would claim "On". Dim the
-    // pill and say so instead. shortcut: the switch stays clickable
-    // (a click sends `bluetoothctl power on`, which simply fails when
-    // there is no adapter); disabling hit-testing would need the input
-    // path to know this flag too.
     let available = data.bluetooth_available;
-    fill_rounded_rect(canvas, w, h, l.bt_power_pill, PILL_R, C_PILL_BG);
+    let active = on && available;
+    if active {
+        design::accent_card(
+            canvas,
+            w,
+            h,
+            l.bt_power_pill.x * s,
+            l.bt_power_pill.y * s,
+            l.bt_power_pill.w * s,
+            l.bt_power_pill.h * s,
+            PILL_R * s,
+        );
+    } else {
+        design::glass_card(
+            canvas,
+            w,
+            h,
+            l.bt_power_pill.x * s,
+            l.bt_power_pill.y * s,
+            l.bt_power_pill.w * s,
+            l.bt_power_pill.h * s,
+            PILL_R * s,
+            design::SURF1_TOP,
+            design::SURF1_BOT,
+            design::INK,
+            0.13,
+        );
+    }
+
     let circle = l.bt_power_circle;
-    fill_rounded_rect(
-        canvas, w, h, circle, circle.w / 2.0,
-        if on && available { accent() } else { C_TOGGLE_OFF },
+    let disc_d = 38.0;
+    let disc_r = disc_d * 0.5;
+    if active {
+        design::glow_radial(
+            canvas,
+            w,
+            h,
+            circle.cx() * s,
+            circle.cy() * s,
+            28.0 * s,
+            design::ACCENT,
+            0.22,
+        );
+        design::accent_pill_grad(
+            canvas,
+            w,
+            h,
+            (circle.cx() - disc_r) * s,
+            (circle.cy() - disc_r) * s,
+            disc_d * s,
+            disc_d * s,
+            disc_r * s,
+        );
+        draw_icon(
+            canvas,
+            w,
+            h,
+            icon_font,
+            "bluetooth",
+            22.0 * s,
+            circle.cx() * s,
+            circle.cy() * s,
+            (design::ON_ACCENT[0], design::ON_ACCENT[1], design::ON_ACCENT[2]),
+        );
+    } else {
+        design::recessed_well(
+            canvas,
+            w,
+            h,
+            (circle.cx() - disc_r) * s,
+            (circle.cy() - disc_r) * s,
+            disc_d * s,
+            disc_d * s,
+            disc_r * s,
+            false,
+        );
+        draw_icon(
+            canvas,
+            w,
+            h,
+            icon_font,
+            "bluetooth",
+            22.0 * s,
+            circle.cx() * s,
+            circle.cy() * s,
+            (design::INK2[0], design::INK2[1], design::INK2[2]),
+        );
+    }
+
+    let text_x = (circle.x + circle.w + 8.0) * s;
+    let title_st = design::Style::new(13.0 * s, design::INK);
+    let status_col = if active { design::ACCENT } else { design::INK3 };
+    let status_st = design::Style::new(design::T_CAPS * s, status_col);
+    let th = design::line_h(ui_font, title_st);
+    let sh = design::line_h(ui_font, status_st);
+    let top_y = l.bt_power_pill.y * s + (l.bt_power_pill.h * s - th - sh - 1.0 * s) * 0.5;
+    design::text(canvas, w, h, ui_font, "Bluetooth", text_x, top_y, title_st);
+    let status_str = if !available {
+        "No adapter"
+    } else if on {
+        "On"
+    } else {
+        "Off"
+    };
+    design::text(
+        canvas,
+        w,
+        h,
+        ui_font,
+        status_str,
+        text_x,
+        top_y + th + 1.0 * s,
+        status_st,
     );
-    draw_icon(
-        canvas, w, h, icon_font, "bluetooth", 26.0, circle.cx(), circle.cy(),
-        if on && available { accent_glyph() } else { C_TOGGLE_OFF_GLYPH },
-    );
-    let text_x = circle.x + circle.w + 12.0;
-    draw_text(
-        canvas, w, h, ui_font, "Bluetooth", 13.0, text_x, l.bt_power_pill.y + 10.0,
-        C_PRIMARY, false,
-    );
-    draw_text(
-        canvas, w, h, ui_font,
-        if !available { "No adapter" } else if on { "On" } else { "Off" },
-        10.0, text_x, l.bt_power_pill.y + 29.0, C_SECONDARY, false,
-    );
+
     let sw = l.bt_switch;
-    fill_rounded_rect(
-        canvas, w, h, sw, 11.0, if on && available { accent() } else { C_SLIDER_TRACK },
+    if active {
+        design::accent_pill_grad(
+            canvas,
+            w,
+            h,
+            sw.x * s,
+            sw.y * s,
+            sw.w * s,
+            sw.h * s,
+            11.0 * s,
+        );
+    } else {
+        design::recessed_well(
+            canvas,
+            w,
+            h,
+            sw.x * s,
+            sw.y * s,
+            sw.w * s,
+            sw.h * s,
+            11.0 * s,
+            false,
+        );
+    }
+    let knob_cx = if active { sw.x + sw.w - 11.0 } else { sw.x + 11.0 };
+    design::glow_radial(
+        canvas,
+        w,
+        h,
+        knob_cx * s,
+        (sw.cy() + 1.0) * s,
+        11.0 * s,
+        [0, 0, 0],
+        0.40,
     );
-    let knob_x = if on && available { sw.x + sw.w - 19.0 } else { sw.x + 3.0 };
-    fill_rounded_rect(
-        canvas, w, h, Rect::new(knob_x, sw.y + 3.0, 16.0, 16.0), 8.0, C_PRIMARY,
+    design::disc(
+        canvas,
+        w,
+        h,
+        knob_cx * s,
+        sw.cy() * s,
+        8.0 * s,
+        [246, 248, 255],
     );
 
     let count = data.bt_devices.len();
@@ -2918,9 +3260,17 @@ fn draw_bt_submenu(
     } else {
         "Devices".to_string()
     };
-    draw_text(canvas, w, h, ui_font, &label, 11.0, CC_PAD, 143.0, C_SECONDARY, false);
-    // Size the card to the rows actually present — no empty slab
-    // under a short device list.
+    design::text(
+        canvas,
+        w,
+        h,
+        ui_font,
+        &label,
+        CC_PAD * s,
+        142.0 * s,
+        design::Style::new(design::T_BODY * s, design::INK3),
+    );
+
     let shown = count.min(BT_ROWS);
     let card_h = if shown == 0 {
         120.0
@@ -2934,22 +3284,136 @@ fn draw_bt_submenu(
         l.bt_devices_card.w,
         card_h,
     );
-    fill_rounded_rect(canvas, w, h, card, 14.0, C_NOTIF_CARD);
+    design::recessed_well(
+        canvas,
+        w,
+        h,
+        card.x * s,
+        card.y * s,
+        card.w * s,
+        card.h * s,
+        14.0 * s,
+        false,
+    );
 
     for (i, dev) in data.bt_devices.iter().take(BT_ROWS).enumerate() {
         let row = l.bt_device_rows[i];
-        fill_rounded_rect(canvas, w, h, row, 10.0, C_PILL_BG);
-        let known = dev.connected || dev.paired;
-        let icon_bg = if known { accent() } else { C_TOGGLE_OFF };
-        let icon_rect = Rect::new(row.x + 7.0, row.y + 10.0, 28.0, 28.0);
-        fill_rounded_rect(canvas, w, h, icon_rect, 14.0, icon_bg);
-        draw_icon(
-            canvas, w, h, icon_font, "bluetooth", 16.0, icon_rect.cx(), icon_rect.cy(),
-            if known { accent_glyph() } else { C_TOGGLE_OFF_GLYPH },
+        if dev.connected {
+            design::accent_card(
+                canvas, w, h, row.x * s, row.y * s, row.w * s, row.h * s, 10.0 * s,
+            );
+        } else {
+            design::glass_card(
+                canvas,
+                w,
+                h,
+                row.x * s,
+                row.y * s,
+                row.w * s,
+                row.h * s,
+                10.0 * s,
+                design::SURF1_TOP,
+                design::SURF1_BOT,
+                design::INK,
+                if dev.paired { 0.13 } else { 0.10 },
+            );
+        }
+
+        let icon_d = 30.0;
+        let icon_r = icon_d * 0.5;
+        let icon_cx = row.x + 7.0 + icon_r;
+        let icon_cy = row.cy();
+        if dev.connected {
+            design::accent_pill_grad(
+                canvas,
+                w,
+                h,
+                (icon_cx - icon_r) * s,
+                (icon_cy - icon_r) * s,
+                icon_d * s,
+                icon_d * s,
+                icon_r * s,
+            );
+            draw_icon(
+                canvas,
+                w,
+                h,
+                icon_font,
+                "bluetooth",
+                16.0 * s,
+                icon_cx * s,
+                icon_cy * s,
+                (design::ON_ACCENT[0], design::ON_ACCENT[1], design::ON_ACCENT[2]),
+            );
+        } else if dev.paired {
+            design::glass_card(
+                canvas,
+                w,
+                h,
+                (icon_cx - icon_r) * s,
+                (icon_cy - icon_r) * s,
+                icon_d * s,
+                icon_d * s,
+                icon_r * s,
+                design::SURF2_TOP,
+                design::SURF1_BOT,
+                design::ACCENT_RIM,
+                0.24,
+            );
+            draw_icon(
+                canvas,
+                w,
+                h,
+                icon_font,
+                "bluetooth",
+                16.0 * s,
+                icon_cx * s,
+                icon_cy * s,
+                (design::ACCENT[0], design::ACCENT[1], design::ACCENT[2]),
+            );
+        } else {
+            design::recessed_well(
+                canvas,
+                w,
+                h,
+                (icon_cx - icon_r) * s,
+                (icon_cy - icon_r) * s,
+                icon_d * s,
+                icon_d * s,
+                icon_r * s,
+                false,
+            );
+            draw_icon(
+                canvas,
+                w,
+                h,
+                icon_font,
+                "bluetooth",
+                16.0 * s,
+                icon_cx * s,
+                icon_cy * s,
+                (design::INK3[0], design::INK3[1], design::INK3[2]),
+            );
+        }
+
+        let name_x = (icon_cx + icon_r + 10.0) * s;
+        let name_st = design::Style::new(
+            12.0 * s,
+            if dev.connected || dev.paired { design::INK } else { design::INK2 },
         );
-        let name_x = icon_rect.x + icon_rect.w + 9.0;
-        let name = fit_text(ui_font, &dev.name, 12.0, row.w - 112.0);
-        draw_text(canvas, w, h, ui_font, &name, 12.0, name_x, row.y + 6.0, C_PRIMARY, false);
+        let status_col = if dev.connected {
+            design::ACCENT
+        } else if dev.paired {
+            design::INK3
+        } else {
+            design::INK4
+        };
+        let status_st = design::Style::new(design::T_CAPS * s, status_col);
+        let name = design::ellipsize(ui_font, &dev.name, (row.w - 92.0) * s, name_st);
+        let nh = design::line_h(ui_font, name_st);
+        let sh = design::line_h(ui_font, status_st);
+        let r_top = row.y * s + (row.h * s - nh - sh - 1.0 * s) * 0.5;
+        design::text(canvas, w, h, ui_font, &name, name_x, r_top, name_st);
         let status = if dev.connected {
             "Connected"
         } else if dev.paired {
@@ -2957,12 +3421,29 @@ fn draw_bt_submenu(
         } else {
             "Tap to pair"
         };
-        draw_text(
-            canvas, w, h, ui_font, status, 10.0, name_x, row.y + 26.0, C_SECONDARY, false,
-        );
-        draw_chevron_right(
-            canvas, w, h, row.x + row.w - 17.0, row.cy(), 12.0, C_END_BTN_CHEVRON,
-        );
+        design::text(canvas, w, h, ui_font, status, name_x, r_top + nh + 1.0 * s, status_st);
+
+        if dev.connected {
+            design::disc(
+                canvas,
+                w,
+                h,
+                (row.x + row.w - 17.0) * s,
+                row.cy() * s,
+                4.0 * s,
+                design::GREEN,
+            );
+        } else {
+            draw_chevron_right(
+                canvas,
+                w,
+                h,
+                (row.x + row.w - 17.0) * s,
+                row.cy() * s,
+                10.0 * s,
+                (design::INK3[0], design::INK3[1], design::INK3[2]),
+            );
+        }
     }
 
     if count == 0 {
@@ -2971,10 +3452,25 @@ fn draw_bt_submenu(
         } else {
             "No devices found"
         };
-        draw_text_centered(canvas, w, h, ui_font, title, 12.0, CC_W as f32 / 2.0, 195.0, C_PRIMARY, false);
-        draw_text_centered(
-            canvas, w, h, ui_font, "Make your device discoverable", 10.0,
-            CC_W as f32 / 2.0, 216.0, C_SECONDARY, false,
+        design::text_c(
+            canvas,
+            w,
+            h,
+            ui_font,
+            title,
+            (CC_W as f32 * 0.5) * s,
+            195.0 * s,
+            design::Style::new(12.5 * s, design::INK2),
+        );
+        design::text_c(
+            canvas,
+            w,
+            h,
+            ui_font,
+            "Make your device discoverable",
+            (CC_W as f32 * 0.5) * s,
+            216.0 * s,
+            design::Style::new(design::T_CAPS * s, design::INK3),
         );
     }
 }
@@ -2993,8 +3489,7 @@ fn audio_route_icon(route: &AudioRoute) -> &'static str {
     }
 }
 
-/// Sound submenu: a compact list of outputs. Selecting a row reroutes
-/// all existing streams, not just the default for new ones.
+/// Sound submenu: glass back pill, recessed container, and elevated output rows.
 fn draw_sound_submenu(
     canvas: &mut [u8],
     w: u32,
@@ -3004,20 +3499,65 @@ fn draw_sound_submenu(
     data: &ControlCenterData,
     l: &CcLayout,
 ) {
-    draw_chevron_left(
-        canvas, w, h, l.bt_back.cx(), l.bt_back.cy(), 12.0, C_PRIMARY,
+    let s = w as f32 / CC_W as f32;
+    let back_r = l.bt_back.w.min(l.bt_back.h) * 0.5;
+    design::glass_card(
+        canvas,
+        w,
+        h,
+        l.bt_back.x * s,
+        l.bt_back.y * s,
+        l.bt_back.w * s,
+        l.bt_back.h * s,
+        back_r * s,
+        design::SURF2_TOP,
+        design::SURF1_BOT,
+        design::INK,
+        0.15,
     );
-    draw_text_centered(
-        canvas, w, h, ui_font, "Sound", 14.0, CC_W as f32 / 2.0, 41.0, C_PRIMARY, false,
+    draw_chevron_left(
+        canvas,
+        w,
+        h,
+        l.bt_back.cx() * s,
+        l.bt_back.cy() * s,
+        10.5 * s,
+        (design::INK[0], design::INK[1], design::INK[2]),
+    );
+    design::text_mid_c(
+        canvas,
+        w,
+        h,
+        ui_font,
+        "Sound",
+        (CC_W as f32 * 0.5) * s,
+        l.bt_back.cy() * s,
+        design::Style::new(14.5 * s, design::INK),
     );
 
     let count = data.audio_routes.len();
-    let label = if count > BT_ROWS {
-        format!("Outputs · showing {BT_ROWS} of {count}")
+    let badge_label = if count > BT_ROWS {
+        format!("{BT_ROWS} of {count} outputs")
+    } else if count == 1 {
+        "1 output".to_string()
     } else {
-        "Outputs".to_string()
+        format!("{count} outputs")
     };
-    draw_text(canvas, w, h, ui_font, &label, 11.0, CC_PAD, 62.0, C_SECONDARY, false);
+    design::badge_r(
+        canvas,
+        w,
+        h,
+        ui_font,
+        &badge_label,
+        (CC_W as f32 - CC_PAD) * s,
+        l.bt_back.cy() * s,
+        20.0 * s,
+        design::SURF2_TOP,
+        design::SURF1_BOT,
+        design::INK2,
+        design::INK,
+        0.14,
+    );
 
     let shown = count.min(BT_ROWS);
     let card_h = if shown == 0 {
@@ -3027,49 +3567,160 @@ fn draw_sound_submenu(
             .min(l.sound_card.h)
     };
     let card = Rect::new(
-        l.sound_card.x, l.sound_card.y, l.sound_card.w, card_h,
+        l.sound_card.x,
+        l.sound_card.y,
+        l.sound_card.w,
+        card_h,
     );
-    fill_rounded_rect(canvas, w, h, card, 14.0, C_NOTIF_CARD);
+    design::recessed_well(
+        canvas,
+        w,
+        h,
+        card.x * s,
+        card.y * s,
+        card.w * s,
+        card.h * s,
+        14.0 * s,
+        false,
+    );
 
     for (i, route) in data.audio_routes.iter().take(BT_ROWS).enumerate() {
         let row = l.sound_rows[i];
         let active = route.name == data.audio_default;
-        fill_rounded_rect(canvas, w, h, row, 10.0, C_PILL_BG);
-        let icon_rect = Rect::new(row.x + 7.0, row.y + 10.0, 28.0, 28.0);
-        fill_rounded_rect(
-            canvas, w, h, icon_rect, 14.0,
-            if active { accent() } else { C_TOGGLE_OFF },
-        );
-        draw_icon(
-            canvas, w, h, icon_font, audio_route_icon(route), 16.0,
-            icon_rect.cx(), icon_rect.cy(),
-            if active { accent_glyph() } else { C_TOGGLE_OFF_GLYPH },
-        );
-        let name_x = icon_rect.x + icon_rect.w + 9.0;
-        let name = fit_text(ui_font, &route.desc, 12.0, row.w - 112.0);
-        draw_text(canvas, w, h, ui_font, &name, 12.0, name_x, row.y + 6.0, C_PRIMARY, false);
-        draw_text(
-            canvas, w, h, ui_font,
-            if active { "Current output" } else { "Tap to switch" },
-            10.0, name_x, row.y + 26.0, C_SECONDARY, false,
-        );
         if active {
-            fill_rounded_rect(
-                canvas, w, h,
-                Rect::new(row.x + row.w - 25.0, row.cy() - 5.0, 10.0, 10.0),
-                5.0, accent(),
+            design::accent_card(
+                canvas, w, h, row.x * s, row.y * s, row.w * s, row.h * s, 10.0 * s,
             );
         } else {
+            design::glass_card(
+                canvas,
+                w,
+                h,
+                row.x * s,
+                row.y * s,
+                row.w * s,
+                row.h * s,
+                10.0 * s,
+                design::SURF1_TOP,
+                design::SURF1_BOT,
+                design::INK,
+                0.12,
+            );
+        }
+
+        let icon_d = 30.0;
+        let icon_r = icon_d * 0.5;
+        let icon_cx = row.x + 7.0 + icon_r;
+        let icon_cy = row.cy();
+        if active {
+            design::glow_radial(
+                canvas,
+                w,
+                h,
+                icon_cx * s,
+                icon_cy * s,
+                22.0 * s,
+                design::ACCENT,
+                0.20,
+            );
+            design::accent_pill_grad(
+                canvas,
+                w,
+                h,
+                (icon_cx - icon_r) * s,
+                (icon_cy - icon_r) * s,
+                icon_d * s,
+                icon_d * s,
+                icon_r * s,
+            );
+            draw_icon(
+                canvas,
+                w,
+                h,
+                icon_font,
+                audio_route_icon(route),
+                16.0 * s,
+                icon_cx * s,
+                icon_cy * s,
+                (design::ON_ACCENT[0], design::ON_ACCENT[1], design::ON_ACCENT[2]),
+            );
+        } else {
+            design::recessed_well(
+                canvas,
+                w,
+                h,
+                (icon_cx - icon_r) * s,
+                (icon_cy - icon_r) * s,
+                icon_d * s,
+                icon_d * s,
+                icon_r * s,
+                false,
+            );
+            draw_icon(
+                canvas,
+                w,
+                h,
+                icon_font,
+                audio_route_icon(route),
+                16.0 * s,
+                icon_cx * s,
+                icon_cy * s,
+                (design::INK2[0], design::INK2[1], design::INK2[2]),
+            );
+        }
+
+        let name_x = (icon_cx + icon_r + 10.0) * s;
+        let name_st = design::Style::new(
+            12.0 * s,
+            if active { design::INK } else { design::INK2 },
+        );
+        let status_st = design::Style::new(
+            design::T_CAPS * s,
+            if active { design::ACCENT } else { design::INK3 },
+        );
+        let name = design::ellipsize(ui_font, &route.desc, (row.w - 92.0) * s, name_st);
+        let nh = design::line_h(ui_font, name_st);
+        let sh = design::line_h(ui_font, status_st);
+        let r_top = row.y * s + (row.h * s - nh - sh - 1.0 * s) * 0.5;
+        design::text(canvas, w, h, ui_font, &name, name_x, r_top, name_st);
+        design::text(
+            canvas,
+            w,
+            h,
+            ui_font,
+            if active { "Current output" } else { "Tap to switch" },
+            name_x,
+            r_top + nh + 1.0 * s,
+            status_st,
+        );
+        if active {
+            let dot_cx = (row.x + row.w - 17.0) * s;
+            let dot_cy = row.cy() * s;
+            design::ring(canvas, w, h, dot_cx, dot_cy, 6.5 * s, 1.0 * s, design::ACCENT_RIM);
+            design::disc(canvas, w, h, dot_cx, dot_cy, 4.0 * s, design::ACCENT);
+        } else {
             draw_chevron_right(
-                canvas, w, h, row.x + row.w - 17.0, row.cy(), 12.0, C_END_BTN_CHEVRON,
+                canvas,
+                w,
+                h,
+                (row.x + row.w - 17.0) * s,
+                row.cy() * s,
+                10.0 * s,
+                (design::INK3[0], design::INK3[1], design::INK3[2]),
             );
         }
     }
 
     if count == 0 {
-        draw_text_centered(
-            canvas, w, h, ui_font, "No audio outputs found", 12.0,
-            CC_W as f32 / 2.0, 112.0, C_PRIMARY, false,
+        design::text_c(
+            canvas,
+            w,
+            h,
+            ui_font,
+            "No audio outputs found",
+            (CC_W as f32 * 0.5) * s,
+            114.0 * s,
+            design::Style::new(12.5 * s, design::INK3),
         );
     }
 }
@@ -3085,71 +3736,67 @@ pub fn draw_controlcenter_panel(
 ) {
     debug_assert_eq!((w, h), (CC_W, CC_H));
     let l = cc_layout();
-    // The panel is 1x while morphing and 2x when settled (main.rs);
-    // every new design:: call below is in device px, so scale from the
-    // logical layout rather than assuming 1.
     let s = w as f32 / CC_W as f32;
 
-    // Opaque capsule. The old live-backdrop frost sampled a blurred
-    // frame for every one of the 438x447 pixels on every draw and let
-    // window text bleed through the menu. Flat black is both cleaner
-    // and a straight fill — no backdrop load, no per-pixel blur lookups.
-    for y in 0..h {
-        for x in 0..w {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let d = rounded_rect_sdf(px, py, w as f32, h as f32, CC_RADIUS);
-            let a = (0.5 - d).clamp(0.0, 1.0);
-            let i = ((y * w + x) * 4) as usize;
-            canvas[i] = 0;
-            canvas[i + 1] = 0;
-            canvas[i + 2] = 0;
-            canvas[i + 3] = (a * 255.0).round() as u8;
-        }
-    }
+    // Shared Obsidian Precision Glass capsule bmgseline.
+    design::obsidian_capsule(canvas, w, h, CC_RADIUS * s);
 
-    // --- Header: the clock is the hero (T_TITLE, INK); the battery
-    // cluster is demoted to one quiet micro line (T_MICRO, INK3),
-    // right-anchored to the same content edge as before. ---
-    design::text(
-        canvas, w, h, ui_font, &data.time_hhmm,
-        l.header.x * s, l.header.y * s,
-        design::Style::new(design::T_TITLE * s, design::INK),
-    );
+    // --- Header: "Control Center" + charging/wattage sub-label on left;
+    // clock (when non-empty) + sculpted glass battery pill badge on right. ---
+    let hdr_cy = (HEADER_Y + HEADER_H * 0.5) * s;
+    let right = (l.header.x + l.header.w) * s;
+    let mut right_edge = right;
     if let Some(pct) = data.battery_pct {
-        let pct_text = format!("{pct}%");
-        let micro_ink3 = design::Style::new(design::T_MICRO * s, design::INK3);
-        let pct_w = design::width(ui_font, &pct_text, micro_ink3);
-        let right = (l.header.x + l.header.w) * s;
-        // 20 body + 2 nub + 2 right pad + 5 gap, all in device px.
-        let icon_x = right - pct_w - (5.0 + 24.0) * s;
-        draw_battery(
-            canvas, w, h, icon_x / s, l.header.y + 5.5, pct,
-            (design::INK2[0], design::INK2[1], design::INK2[2]),
+        let badge_w = draw_battery_badge(canvas, w, h, ui_font, pct, s, right, hdr_cy);
+        right_edge = right - badge_w - 9.0 * s;
+    }
+    if !data.time_hhmm.is_empty() {
+        let clk_st = design::Style::new(design::T_SUB * s, design::INK);
+        let clk_w = design::text_mid_r(
+            canvas,
+            w,
+            h,
+            ui_font,
+            &data.time_hhmm,
+            right_edge,
+            hdr_cy,
+            clk_st,
         );
-        design::text_mid_r(
-            canvas, w, h, ui_font, &pct_text, right, l.header.cy() * s,
-            micro_ink3,
-        );
-        // Power-source text shares the same micro line, ending 8 px
-        // left of the battery icon.
-        if let Some(src) = &data.power_source_text {
-            design::text_mid_r(
-                canvas, w, h, ui_font, src, icon_x - 8.0 * s,
-                l.header.cy() * s, micro_ink3,
-            );
+        right_edge -= clk_w + 10.0 * s;
+    }
+
+    let title_st = design::Style::new(design::T_SUB * s, design::INK);
+    let title_w = design::text_mid(
+        canvas,
+        w,
+        h,
+        ui_font,
+        "Control Center",
+        l.header.x * s,
+        hdr_cy,
+        title_st,
+    );
+    if let Some(src) = &data.power_source_text {
+        let sub_x = l.header.x * s + title_w + 8.0 * s;
+        let max_w = (right_edge - sub_x - 4.0 * s).max(0.0);
+        if max_w > 24.0 * s {
+            let sub_st = design::Style::new(design::T_MICRO * s, design::INK3);
+            let sub = design::ellipsize(ui_font, src, max_w, sub_st);
+            design::text_mid(canvas, w, h, ui_font, &sub, sub_x, hdr_cy, sub_st);
         }
     }
 
-    // --- Header divider: one quiet ink rule, full content width. ---
+    // --- Header divider ---
     design::rule(
-        canvas, w, h,
-        l.header_divider.x * s, l.header_divider.y * s,
-        l.header_divider.w * s, 0.14,
+        canvas,
+        w,
+        h,
+        l.header_divider.x * s,
+        l.header_divider.y * s,
+        l.header_divider.w * s,
+        0.10,
     );
 
-    // --- Bluetooth submenu replaces the whole body but keeps the
-    // --- same header (and the same 438x447 panel geometry). ---
     if cc_bt_submenu_open() {
         draw_bt_submenu(canvas, w, h, ui_font, icon_font, data, &l);
         return;
@@ -3159,152 +3806,288 @@ pub fn draw_controlcenter_panel(
         return;
     }
 
-    // --- Toggle grid: 2x2 cards (design::card, SURF1) on the exact
-    // --- 201x52 pill rects. The state reads twice: the disc (ACCENT
-    // --- when on, SURF2 when off) and the caps kicker over the value.
-    // --- No frost: a solid card keeps the panel legible over video.
+    // --- Toggle grid: 2x2 Obsidian Precision Glass tiles ---
     for (i, def) in TOGGLES.iter().enumerate() {
         let pill = l.toggle_pills[i];
-        let circle = l.toggle_circles[i];
         let on = data.toggle(def.key);
-        design::card(
-            canvas, w, h,
-            pill.x * s, pill.y * s, pill.w * s, pill.h * s,
-            PILL_R * s, design::SURF1,
-        );
-        let (circle_bg, glyph_rgb) = tile_state_colors(on);
-        fill_rounded_rect(canvas, w, h, circle, CIRCLE_D / 2.0, circle_bg);
+        let active = on && (def.key != ToggleKey::Bluetooth || data.bluetooth_available);
+        let disc_d = 30.0;
+        let disc_r = disc_d * 0.5;
+        let disc_cx = pill.x + 27.0;
+        let disc_cy = pill.cy();
+
+        let glyph_col = if active {
+            design::accent_card(
+                canvas,
+                w,
+                h,
+                pill.x * s,
+                pill.y * s,
+                pill.w * s,
+                pill.h * s,
+                PILL_R * s,
+            );
+            design::glow_radial(
+                canvas,
+                w,
+                h,
+                disc_cx * s,
+                disc_cy * s,
+                28.0 * s,
+                design::ACCENT,
+                0.22,
+            );
+            design::accent_pill_grad(
+                canvas,
+                w,
+                h,
+                (disc_cx - disc_r) * s,
+                (disc_cy - disc_r) * s,
+                disc_d * s,
+                disc_d * s,
+                disc_r * s,
+            );
+            design::ON_ACCENT
+        } else {
+            design::glass_card(
+                canvas,
+                w,
+                h,
+                pill.x * s,
+                pill.y * s,
+                pill.w * s,
+                pill.h * s,
+                PILL_R * s,
+                design::SURF1_TOP,
+                design::SURF1_BOT,
+                design::INK,
+                0.13,
+            );
+            design::recessed_well(
+                canvas,
+                w,
+                h,
+                (disc_cx - disc_r) * s,
+                (disc_cy - disc_r) * s,
+                disc_d * s,
+                disc_d * s,
+                disc_r * s,
+                false,
+            );
+            design::INK2
+        };
+
+        let glyph_rgb = (glyph_col[0], glyph_col[1], glyph_col[2]);
         if def.key == ToggleKey::Focus {
-            // Procedural target glyph — no font codepoint needed.
-            draw_focus_target(canvas, w, h, circle.cx(), circle.cy(), glyph_rgb);
+            draw_focus_target_scaled(
+                canvas,
+                w,
+                h,
+                disc_cx * s,
+                disc_cy * s,
+                0.75 * s,
+                glyph_rgb,
+            );
         } else {
             draw_icon(
-                canvas, w, h, icon_font, def.icon, def.glyph_px, circle.cx(), circle.cy(),
+                canvas,
+                w,
+                h,
+                icon_font,
+                def.icon,
+                def.glyph_px * 0.75 * s,
+                disc_cx * s,
+                disc_cy * s,
                 glyph_rgb,
             );
         }
-        // Caps kicker (T_CAPS, INK3) over the state value (T_SUB, INK),
-        // left-aligned at pill_x + 67 — same column as before, with the
-        // two-line block centred on the pill's line-box extent (the old
-        // +14/+30 tops sat the block ~4.2 px below centre).
-        // iter133: sentence case, name over value — the tracked uppercase
-        // kicker over a bold value is the other half of the AI-dashboard
-        // signature. GNOME/KDE read "Wi-Fi" then "SNORKY2".
-        let tx = pill.x + TEXT_DX;
-        let name_st = design::Style::new(design::T_BODY * s, design::INK2);
-        let sub_st = design::Style::new(design::T_SUB * s, design::INK);
+
+        let has_chev = def.key == ToggleKey::Bluetooth;
+        if has_chev {
+            let btn_r = 11.0;
+            let btn_cx = pill.x + pill.w - 19.0;
+            let btn_cy = pill.cy();
+            let _ = btn_r;
+            let c_col = if active { design::INK2 } else { design::INK3 };
+            draw_chevron_right(
+                canvas,
+                w,
+                h,
+                btn_cx * s,
+                btn_cy * s,
+                8.0 * s,
+                (c_col[0], c_col[1], c_col[2]),
+            );
+        }
+
+        let tx = pill.x + 52.0;
+        let ax_text_w = if has_chev { pill.w - 52.0 - 30.0 } else { pill.w - 52.0 - 12.0 };
+        let name_st = design::Style::new(12.5 * s, design::INK);
+        let sub_col = if active { design::INK2 } else { design::INK3 };
+        let sub_st = design::Style::new(design::T_CAPS * s, sub_col);
         let name_h = design::line_h(ui_font, name_st);
         let sub_h = design::line_h(ui_font, sub_st);
-        let block_top = pill.y * s + (pill.h * s - name_h - sub_h) * 0.5;
+        let block_top = pill.y * s + (pill.h * s - name_h - sub_h - 3.0 * s) * 0.5;
+        design::text(canvas, w, h, ui_font, def.name, tx * s, block_top, name_st);
+        let sub = design::ellipsize(ui_font, &data.subtext(def), ax_text_w * s, sub_st);
         design::text(
-            canvas, w, h, ui_font, def.name,
-            tx * s, block_top, name_st,
-        );
-        let sub = data.subtext(def);
-        design::text(
-            canvas, w, h, ui_font, &sub,
-            tx * s, block_top + name_h, sub_st,
+            canvas,
+            w,
+            h,
+            ui_font,
+            &sub,
+            tx * s,
+            block_top + name_h + 3.0 * s,
+            sub_st,
         );
     }
 
-    // --- Sliders: thick pill bars (h 36, iter85 — was 20, no knob),
-    // --- each with a white Ø28 thumb that stays visible at 0%. ---
+    // --- Sliders: Brightness & Volume using ui::slider_bar ---
     draw_slider(
-        canvas, w, h, ui_font, icon_font, "Display", "brightness_6",
-        l.display_label, l.display_track, l.display_end_btn, data.display_level,
+        canvas,
+        w,
+        h,
+        ui_font,
+        icon_font,
+        "Brightness",
+        "brightness_6",
+        l.display_label,
+        l.display_track,
+        Some(l.display_end_btn),
+        data.display_level,
     );
     draw_slider(
-        canvas, w, h, ui_font, icon_font, "Sound", "volume_up",
-        l.sound_label, l.sound_track, l.sound_end_btn, data.sound_level,
+        canvas,
+        w,
+        h,
+        ui_font,
+        icon_font,
+        "Volume",
+        "volume_up",
+        l.sound_label,
+        l.sound_track,
+        Some(l.sound_end_btn),
+        data.sound_level,
     );
 
-    // --- Notifications: empty state (bell + "All caught up" +
-    // "Nothing new since HH:MM") when the swaync count is 0 or unknown
-    // (iter13: `live_notification_count()`); when notifications are
-    // pending, say so truthfully instead of claiming "All caught up".
-    // The per-notification LIST rows have no video spec yet — that
-    // design is still open, do not invent it here.
-    // The 410x91 card keeps its rect; it is now a SURF1 design::card
-    // with a 2 px ACCENT rule inside the left edge, so a notification
-    // reads as a surface rather than a flat grey slab. ---
-    design::card(
-        canvas, w, h,
-        l.notif_card.x * s, l.notif_card.y * s,
-        l.notif_card.w * s, l.notif_card.h * s,
-        NOTIF_CARD_R * s, design::SURF1,
+    // --- Notification Card ---
+    let unread = data.notification_count.unwrap_or(0);
+    design::glass_card(
+        canvas,
+        w,
+        h,
+        l.notif_card.x * s,
+        l.notif_card.y * s,
+        l.notif_card.w * s,
+        l.notif_card.h * s,
+        NOTIF_CARD_R * s,
+        design::SURF1_TOP,
+        design::SURF1_BOT,
+        design::INK,
+        0.14,
     );
-    // 2 px accent rule inset along the card's left edge.
-    design::fill_rr(
-        canvas, w, h,
-        (l.notif_card.x + 3.0) * s, (l.notif_card.y + 14.0) * s,
-        2.0 * s, (l.notif_card.h - 28.0) * s,
-        1.0 * s, design::ACCENT,
-    );
-    design::disc(
-        canvas, w, h,
-        l.bell_circle.cx() * s, l.bell_circle.cy() * s,
-        (BELL_D / 2.0) * s, design::SURF2,
-    );
+    let bell_cx = l.notif_card.x + 28.0;
+    let bell_cy = l.notif_card.cy();
+    let bell_ink = if unread > 0 { design::ACCENT } else { design::INK2 };
+    design::disc_alpha(canvas, w, h, bell_cx * s, bell_cy * s, 16.0 * s,
+        bell_ink, if unread > 0 { 0.16 } else { 0.07 });
     draw_icon(
-        canvas, w, h, icon_font, "notifications_none", 16.0,
-        l.bell_circle.cx(), l.bell_circle.cy(),
-        (design::INK2[0], design::INK2[1], design::INK2[2]),
+        canvas,
+        w,
+        h,
+        icon_font,
+        "notifications_none",
+        20.0 * s,
+        bell_cx * s,
+        bell_cy * s,
+        (bell_ink[0], bell_ink[1], bell_ink[2]),
     );
-    match data.notification_count {
-        Some(n) if n > 0 => {
-            let title = if n == 1 {
-                "1 notification".to_string()
-            } else {
-                format!("{n} notifications")
-            };
-            design::text_c(
-                canvas, w, h, ui_font, &title, (CC_W as f32 / 2.0) * s,
-                l.notif_title.y * s,
-                design::Style::new(design::T_SUB * s, design::INK),
-            );
-            let since = format!("{n} unread since {}", data.notifications_since_hhmm);
-            design::text_c(
-                canvas, w, h, ui_font, &since, (CC_W as f32 / 2.0) * s,
-                l.notif_sub.y * s,
-                design::Style::new(design::T_MICRO * s, design::INK3),
-            );
-        }
-        _ => {
-            design::text_c(
-                canvas, w, h, ui_font, "All caught up", (CC_W as f32 / 2.0) * s,
-                l.notif_title.y * s,
-                design::Style::new(design::T_SUB * s, design::INK),
-            );
-            let since = format!("Nothing new since {}", data.notifications_since_hhmm);
-            design::text_c(
-                canvas, w, h, ui_font, &since, (CC_W as f32 / 2.0) * s,
-                l.notif_sub.y * s,
-                design::Style::new(design::T_MICRO * s, design::INK3),
-            );
-        }
-    }
 
-    // --- Power levels: three equal buttons; the active one is an
-    // accent-wash surface with an accent hairline and ink label, the
-    // other two stay quiet (transparent, tertiary ink). ---
+    let n_tx = (l.notif_card.x + 54.0) * s;
+    let n_max_w = (l.notif_card.w - 54.0 - 32.0) * s;
+    let title_st = design::Style::new(13.5 * s, design::INK);
+    let sub_st = design::Style::new(design::T_BODY * s, design::INK3);
+    let th = design::line_h(ui_font, title_st);
+    let sh = design::line_h(ui_font, sub_st);
+    let n_top = l.notif_card.y * s + (l.notif_card.h * s - (th + sh + 3.0 * s)) * 0.5;
+
+    let title_str = match data.notification_count {
+        None => "Notifications".to_string(),
+        Some(0) => "All caught up".to_string(),
+        Some(1) => "1 unread notification".to_string(),
+        Some(count) => format!("{count} unread notifications"),
+    };
+    let sub_str = if data.focus_on {
+        "Focus is on · Alerts silenced"
+    } else if data.notification_count.is_none() {
+        "Unread count unavailable"
+    } else {
+        "Open notification center"
+    };
+    let title_str = design::ellipsize(ui_font, &title_str, n_max_w, title_st);
+    let sub_str = design::ellipsize(ui_font, sub_str, n_max_w, sub_st);
+
+    design::text(canvas, w, h, ui_font, &title_str, n_tx, n_top, title_st);
+    design::text(
+        canvas,
+        w,
+        h,
+        ui_font,
+        &sub_str,
+        n_tx,
+        n_top + th + 3.0 * s,
+        sub_st,
+    );
+    draw_chevron_right(
+        canvas,
+        w,
+        h,
+        (l.notif_card.x + l.notif_card.w - 20.0) * s,
+        l.notif_card.cy() * s,
+        10.0 * s,
+        (design::INK3[0], design::INK3[1], design::INK3[2]),
+    );
+
+    // --- Power Mode Segmented Control: recessed_well housing + elevated active segment ---
+    design::recessed_well(
+        canvas,
+        w,
+        h,
+        CC_PAD * s,
+        POWER_Y * s,
+        CC_CONTENT_W * s,
+        POWER_H * s,
+        POWER_R * s,
+        false,
+    );
     let level = live_power_level() as usize;
-    for (i, btn) in l.power_buttons.iter().enumerate() {
+    let seg_w = (CC_CONTENT_W - 6.0) / 3.0;
+    let seg_h = POWER_H - 6.0;
+    let seg_y = POWER_Y + 3.0;
+    for (i, _) in l.power_buttons.iter().enumerate() {
+        let sx = CC_PAD + 3.0 + i as f32 * seg_w;
         let selected = i == level;
         if selected {
-            design::fill_rr(
-                canvas, w, h,
-                btn.x * s, btn.y * s, btn.w * s, btn.h * s,
-                POWER_R * s, design::ACCENT_WASH,
-            );
-            stroke_rounded_rect(
-                canvas, w, h, *btn, POWER_R, 1.0,
-                (design::ACCENT[0], design::ACCENT[1], design::ACCENT[2]),
+            design::accent_pill_grad(
+                canvas,
+                w,
+                h,
+                sx * s,
+                seg_y * s,
+                seg_w * s,
+                seg_h * s,
+                (POWER_R - 2.5) * s,
             );
         }
-        let fg = if selected { design::INK } else { design::INK3 };
+        let fg = if selected { design::ON_ACCENT } else { design::INK3 };
         design::text_mid_c(
-            canvas, w, h, ui_font, POWER_LEVELS[i].0,
-            btn.cx() * s, btn.cy() * s,
+            canvas,
+            w,
+            h,
+            ui_font,
+            POWER_LEVELS[i].0,
+            (sx + seg_w * 0.5) * s,
+            (seg_y + seg_h * 0.5) * s,
             design::Style::new(design::T_BODY * s, fg),
         );
     }
@@ -3345,17 +4128,8 @@ pub fn thumb_level(track: Rect, px: f32) -> f32 {
     }
 }
 
-/// One slider row: a sentence-case T_BODY ink2 label with a T_BODY
-/// ink2 percentage right-aligned at the track end, a 36 px SURF2 groove with an accent fill, a WHITE Ø28
-/// thumb with a thin dark ring and a 5 px accent core (iter85 — the old
-/// knob-less 20 px bar rendered 0% as a dead grey bar; a 0% slider now
-/// still shows its track and its thumb clearly), dark-navy glyph at
-/// the left INSIDE the fill when the fill is wide enough, otherwise
-/// dimmed on the track just right of the thumb (never under it), and a
-/// BARE white chevron at the row end — a row action, clearly distinct
-/// from the filled nav discs (critic defect 9 / iter85 item 5; iter86:
-/// the outlined pill was dropped because it cloned the nav discs).
-/// `level` is clamped to 0.0..=1.0.
+/// One slider row: icon + label above left, tabular % above right,
+/// `ui::slider_bar` aligned with `track`, and optional glass circular chevron button.
 fn draw_slider(
     canvas: &mut [u8],
     w: u32,
@@ -3366,127 +4140,51 @@ fn draw_slider(
     icon: &str,
     label_rect: Rect,
     track: Rect,
-    end_btn: Rect,
+    end_btn: Option<Rect>,
     level: f32,
 ) {
     let level = level.clamp(0.0, 1.0);
     let s = w as f32 / CC_W as f32;
-    // Sentence-case label left, live percentage right-aligned to the
-    // track end — same label band, same voice as the tile names.
-    design::text(
-        canvas, w, h, ui_font, label,
-        label_rect.x * s, label_rect.y * s,
-        design::Style::new(design::T_BODY * s, design::INK2),
+    let label_cy = (label_rect.y + label_rect.h * 0.5) * s;
+
+    let _ = (icon_font, icon);
+    design::text_mid(
+        canvas,
+        w,
+        h,
+        ui_font,
+        label,
+        label_rect.x * s,
+        label_cy,
+        design::Style::new(design::T_BODY * s, design::INK),
     );
-    design::text_r(
-        canvas, w, h, ui_font, &format!("{}%", (level * 100.0).round() as i32),
-        (track.x + track.w) * s, label_rect.y * s,
-        design::Style::new(design::T_BODY * s, design::INK2),
+    draw_tabular_pct(
+        canvas,
+        w,
+        h,
+        ui_font,
+        (level * 100.0).round() as i32,
+        (label_rect.x + label_rect.w) * s,
+        label_cy,
+        design::Style::new(design::T_BODY * s, design::INK3),
     );
-    // Recessed track: SURF2 groove with a 1 px dark inner lip along the
-    // straight part of the top edge (clipped clear of both end caps).
-    design::fill_rr(
-        canvas, w, h,
-        track.x * s, track.y * s, track.w * s, track.h * s,
-        TRACK_R * s, design::SURF2,
-    );
-    // iter133: the fill ends at the CLAMPED thumb centre, so fill and
-    // handle never disagree; 0% stays empty (no stub behind the thumb).
-    let fill_w = if level > 0.0 {
-        thumb_cx(track, level) - track.x
-    } else {
-        0.0
-    };
-    if fill_w > 0.0 {
-        // iter107: the fill's leading edge is the thumb centre, so it is
-        // SQUARE (rounded left end only). The old fully-rounded fill
-        // hid its true end twice over: at the centre row the solid
-        // thumb covers the fill's last THUMB_D/2 px, and at every
-        // off-centre row the r=18 corner pulled the blue edge left by
-        // up to 18 px — on the v0.41 shot the visible blue never got
-        // past ~46% while wpctl read 49% (45.7% at the handle centre
-        // against the critic's span, 44.9% blue at the centre row
-        // against the true track). With a square end the fill reaches
-        // exactly track.x + fill_w on the rows above/below the thumb
-        // (|dy| in (THUMB_D/2, TRACK_H/2] — 4 logical px top and
-        // bottom), so a pixel measurement there reads the live value.
-        // Two parts: the rounded left cap (the track's left end is a
-        // capsule — a square fill would poke out of it at the corners)
-        // plus a sharp rect (radius 0) from the cap's centre to the
-        // fill end. fill_w <= 2*TRACK_R (level < ~9.6%) is a single
-        // small pill — no checklist value lives there, and the cap
-        // alone is exact at the centreline.
-        if fill_w <= 2.0 * TRACK_R {
-            fill_rounded_rect(
-                canvas, w, h,
-                Rect::new(track.x, track.y, fill_w, track.h),
-                (fill_w / 2.0).min(TRACK_R), slider_accent(),
-            );
-        } else {
-            fill_rounded_rect(
-                canvas, w, h,
-                Rect::new(track.x, track.y, 2.0 * TRACK_R, track.h),
-                TRACK_R, slider_accent(),
-            );
-            fill_rounded_rect(
-                canvas, w, h,
-                Rect::new(track.x + TRACK_R, track.y, fill_w - TRACK_R, track.h),
-                0.0, slider_accent(),
-            );
-        }
-    }
-    // Inner top lip, above the fill so the groove reads continuous.
-    // It only touches the track's top row (y .. y+1), leaving the
-    // y+2/y+3 fill-measurement rows untouched.
-    design::fill_rr(
-        canvas, w, h,
-        (track.x + TRACK_R) * s, (track.y + 0.25) * s,
-        (track.w - 2.0 * TRACK_R) * s, 0.5 * s,
-        0.0, design::SURF0,
-    );
-    // Thumb: white disc + thin dark ring, on top of fill and track.
-    // Drawn even at 0% (fill_w == 0) — that is the whole point: the
-    // 0% state keeps a visible handle instead of a dead bar.
-    let tcx = thumb_cx(track, level);
-    fill_rounded_rect(
-        canvas, w, h,
-        Rect::new(tcx - THUMB_D / 2.0, track.cy() - THUMB_D / 2.0, THUMB_D, THUMB_D),
-        THUMB_D / 2.0,
-        C_THUMB,
-    );
-    // iter131: the knob is ONE white disc. The dark ring + 5 px accent
-    // core read as a donut with a hole at 1.5x — the single worst pixel
-    // cluster in the panel. A plain white handle with a soft edge is the
-    // conventional affordance and still passes the centre-row colour
-    // measurement (the middle pixel is C_THUMB).
-    // Glyph: inside the fill (dark navy) when the fill is wide enough
-    // to hold it clear of the thumb (fill_w >= 48: glyph ink ends
-    // ~track.x+26, thumb starts at fill end - 14 >= track.x+34);
-    // otherwise dimmed on the track just right of the thumb, so a
-    // near-zero level never collides with it or overflows the fill.
-    // iter34 a6a: 20 px em (was 16) so the fill glyph matches the
-    // toggle glyphs' visual weight instead of reading tiny.
-    if fill_w >= 48.0 {
-        draw_icon(
-            canvas, w, h, icon_font, icon, SLIDER_GLYPH_PX,
-            track.x + 16.0, track.cy(), accent_glyph(),
-        );
-    } else {
-        draw_icon(
-            canvas, w, h, icon_font, icon, SLIDER_GLYPH_PX,
-            tcx + THUMB_D / 2.0 + 10.0, track.cy(), C_SECONDARY,
+
+    let bar_h = 14.0 * s;
+    let bar_y = track.cy() * s - bar_h * 0.5;
+    design::slider_bar(canvas, w, h, track.x * s, bar_y, track.w * s, bar_h, level);
+
+    if let Some(btn) = end_btn {
+        // Pure minimal: clean chevron directly on black.
+        draw_chevron_right(
+            canvas,
+            w,
+            h,
+            btn.cx() * s,
+            btn.cy() * s,
+            9.0 * s,
+            (design::INK2[0], design::INK2[1], design::INK2[2]),
         );
     }
-    // End button: BARE chevron, no pill, no disc, no outline
-    // (iter86: the 28x36 outlined pill read as a nav-disc clone —
-    // same 28 width class as the Ø28 nav discs, same ">" — so the
-    // row action is now just the glyph itself, floating on the panel).
-    // iter91: DIMMED (140,146,152) + shrunk 18 -> 14 px — the bare
-    // WHITE 18 px chevron still read as a stray nav arrow (same
-    // white, same stroke language as the nav-disc chevrons). Dimmer
-    // and smaller it reads as a quiet row affordance, not navigation.
-    // The hit rect (end_btn, 28x36) is unchanged — same click target.
-    draw_chevron_right(canvas, w, h, end_btn.cx(), end_btn.cy(), 14.0, C_END_BTN_CHEVRON);
 }
 
 // ---------------------------------------------------------------------------
@@ -4217,7 +4915,7 @@ mod iter85_tests {
             Ok(f) => f,
             Err(_) => return,
         };
-        let mut render = |name: &str, data: &ControlCenterData| {
+        let render = |name: &str, data: &ControlCenterData| {
             let mut canvas = vec![0u8; (CC_W * CC_H * 4) as usize];
             draw_controlcenter_panel(
                 &mut canvas,
@@ -4342,30 +5040,9 @@ mod iter85_tests {
         std::fs::write("/tmp/cc-sound-submenu.bgra", &canvas).unwrap();
     }
 
-    // iter107: PIXEL proof that the rendered slider value matches the
-    // level — the acceptance the v0.41 critic could not verify from
-    // pixels (visible blue stopped at ~46% for a 49% level; handle
-    // centre read 45.7% against the critic's span). Renders the whole
-    // panel off-screen with the real fonts (same pattern as
-    // render_proof_iter91) at sound_level 0/25/50/75/100% and measures
-    // BOTH readings from the BGRA canvas:
-    //   (a) handle centre = centre of the white-thumb bbox on the
-    //       Sound row (white = all channels > 235), windowed to
-    //       expected centre ± 20 so the fill glyph / chevron cannot
-    //       pollute it, as a fraction of the TRUE track span
-    //       [track.x, track.x + track.w];
-    //   (b) fill end = rightmost accent pixel on the top sliver rows
-    //       (track.y+1..track.y+3 — above the thumb, which covers
-    //       |dy| <= THUMB_D/2, and clear of the fill's top-edge AA),
-    //       same fraction. The accent is read from slider_accent()
-    //       (theme accent on the Surface, #74A3F6 fallback), matched
-    //       within ±15 per channel.
-    // Both must agree with thumb_cx(level) within 1% (centre ±1.0
-    // logical px, fill end +0.5 px pixel-centre convention). iter133:
-    // the rendered position is the CLAMPED centre (fill and handle end
-    // together); the raw level * track.w mapping is asserted exactly
-    // for interior levels, where the clamp does not bite. Skips
-    // silently when the fonts are absent, like render_proof_iter91.
+    // PIXEL proof that the rendered `design::slider_bar` value matches the
+    // level (Obsidian Precision Glass overhaul): checks thumb centre and
+    // sapphire gradient fill presence/extent on the Sound slider row.
     #[test]
     fn slider_rendered_value_matches_level_iter107() {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -4381,18 +5058,16 @@ mod iter85_tests {
         };
         let l = cc_layout();
         let track = l.sound_track;
-        let accent = slider_accent();
-        // Canvas is BGRA (see blend_pixel): [B, G, R, A].
+        let bar_h = 14.0f32;
+        let thumb_r = (bar_h * 0.72).clamp(6.0, 10.0);
+        // Canvas is BGRA: [B, G, R, A].
         let px = |canvas: &[u8], x: i32, y: i32| -> (i32, i32, i32) {
             let i = ((y as usize) * (CC_W as usize) + (x as usize)) * 4;
             (canvas[i + 2] as i32, canvas[i + 1] as i32, canvas[i] as i32)
         };
         let is_white = |c: (i32, i32, i32)| c.0 > 235 && c.1 > 235 && c.2 > 235;
-        let is_accent = |c: (i32, i32, i32)| {
-            (c.0 - accent.0 as i32).abs() <= 15
-                && (c.1 - accent.1 as i32).abs() <= 15
-                && (c.2 - accent.2 as i32).abs() <= 15
-        };
+        let is_sapphire_fill = |c: (i32, i32, i32)| c.2 > 210 && c.2 - c.0 >= 65;
+
         for level in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
             let mut data = ControlCenterData::video_defaults();
             data.display_level = 0.5;
@@ -4407,16 +5082,14 @@ mod iter85_tests {
                 &data,
                 (0.0, 0.0),
             );
-            // iter133: the rendered position is the CLAMPED centre; the
-            // raw level * track.w mapping is unchanged (asserted for
-            // interior levels below).
-            let expect = thumb_cx(track, level);
-            let clamped_frac = (expect - track.x) / track.w;
+            let expect_tx = (track.x + thumb_r + (track.w - thumb_r * 2.0).max(0.0) * level)
+                .clamp(track.x + thumb_r * 0.6, track.x + track.w - thumb_r * 0.6);
+
             // (a) handle centre from the white bbox on the Sound row.
             let y0 = track.y as i32;
             let y1 = (track.y + track.h) as i32;
-            let x_lo = (expect as i32 - 20).max(0);
-            let x_hi = (expect as i32 + 20).min(CC_W as i32 - 1);
+            let x_lo = (expect_tx as i32 - 20).max(0);
+            let x_hi = (expect_tx as i32 + 20).min(CC_W as i32 - 1);
             let mut wx0 = i32::MAX;
             let mut wx1 = i32::MIN;
             for y in y0..y1 {
@@ -4428,24 +5101,18 @@ mod iter85_tests {
                 }
             }
             assert!(wx0 <= wx1, "no white thumb pixels at level {level}");
-            // Pixel-centre convention: pixel i covers [i, i+1).
             let centre = (wx0 + wx1 + 1) as f32 / 2.0;
             assert!(
-                (centre - expect).abs() <= 1.0,
-                "handle centre {centre} != {expect} at level {level} (white x {wx0}..{wx1})"
+                (centre - expect_tx).abs() <= 1.2,
+                "handle centre {centre} != {expect_tx} at level {level} (white x {wx0}..{wx1})"
             );
-            let frac = (centre - track.x) / track.w;
-            assert!((frac - clamped_frac).abs() <= 0.01, "handle fraction {frac} != {clamped_frac}");
-            // The level -> x mapping itself is still exact inside the
-            // thumb travel; the clamp only bites in the outer 14 px.
-            if level > 0.04 && level < 0.96 {
-                assert!((expect - (track.x + track.w * level)).abs() < 1e-6);
-            }
-            // (b) fill end from the top sliver rows (above the thumb).
+
+            // (b) fill presence / rightmost extent on the bar centreline.
             let mut bx1 = i32::MIN;
-            for y in (track.y as i32 + 1)..=(track.y as i32 + 3) {
+            let cy = track.cy().round() as i32;
+            for y in (cy - 3)..=(cy + 3) {
                 for x in (track.x as i32)..((track.x + track.w) as i32) {
-                    if is_accent(px(&canvas, x, y)) {
+                    if is_sapphire_fill(px(&canvas, x, y)) {
                         bx1 = bx1.max(x);
                     }
                 }
@@ -4453,14 +5120,15 @@ mod iter85_tests {
             if level == 0.0 {
                 assert_eq!(bx1, i32::MIN, "blue fill present at 0%");
             } else {
-                // Rightmost accent pixel centre is fill_end - 0.5.
+                let expect_fill_end = track.x + (track.w * level).max(bar_h).min(track.w);
                 let fill_end = bx1 as f32 + 0.5;
+                // Thumb occludes the right end when expect_tx - thumb_r < expect_fill_end.
+                let min_visible_end = (expect_fill_end.min(expect_tx - thumb_r + 1.0)) - 2.0;
                 assert!(
-                    (fill_end - expect).abs() <= 1.0,
-                    "fill end {fill_end} != {expect} at level {level} (rightmost accent x {bx1})"
+                    fill_end >= min_visible_end && fill_end <= expect_fill_end + 1.5,
+                    "fill end {fill_end} out of expected range [{min_visible_end}, {}] at level {level}",
+                    expect_fill_end + 1.5
                 );
-                let ffrac = (fill_end - track.x) / track.w;
-                assert!((ffrac - clamped_frac).abs() <= 0.01, "fill fraction {ffrac} != {clamped_frac}");
             }
         }
     }

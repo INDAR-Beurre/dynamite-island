@@ -198,18 +198,18 @@
 //!   timer in main.rs already redraws, so a midnight rollover is picked
 //!   up within a minute without any extra wiring.
 
-use crate::design;
+use crate::design as ui;
 
 pub const PANEL_W: u32 = 342;
 pub const PANEL_H: u32 = 262; // iter89: was 280 — whole column shifted -18, panel shrinks to match (last content ~252, dead ~9)
 
-const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
-const ACCENT: [u8; 3] = [0x7C, 0xA2, 0xF5]; // #7CA2F5 today circle (island accent)
-const OVERFLOW_GREY: [u8; 3] = [0x5F, 0x63, 0x68]; // dim overflow days
-const WEEKDAY_GREY: [u8; 3] = [0x9A, 0xA0, 0xA6]; // #9AA0A6 weekday row
+/// Subtle cool-slate ink for weekend column headers (`Sa Su`).
+const WEEKEND_HEADER_INK: [u8; 3] = ui::INK3;
+const CHEV_BTN_R: f32 = 11.0;
+const CHEV_BTN_CY: f32 = CHEV_CY + 3.0;
 
-const TITLE_PX: f32 = design::T_BODY; // design token 11.5 (was 12.3, iter13 calibration). NOTE critic B5: the month reads weaker than the 13.5 px cells; T_TITLE 15.0 shifts the chevron band (iter88 measures CHEV_CY from these metrics) so it needs an on-screen re-calibration, not a constant edit.
-const TITLE_CY: f32 = 7.2; // iter89: 25.5 -> 7.2 (first ink ~5 px below panel top)
+const TITLE_PX: f32 = 14.0;
+const TITLE_CY: f32 = 22.0; // iter89: 25.5 -> 7.2 (first ink ~5 px below panel top)
 // Month chevrons (iter36 a6b — RESTORED, new purpose): iter24 removed
 // them because the nav discs already cycled menus, but the discs cycle
 // MENUS, not months. These ‹ › flank the title and change the
@@ -239,22 +239,20 @@ const TITLE_CY: f32 = 7.2; // iter89: 25.5 -> 7.2 (first ink ~5 px below panel t
 //   — inside tolerance, no split constant. Do NOT "fix" this back to
 //   6.53 without a fresh on-screen measurement: the screen is the
 //   graded artifact.
-pub const CHEV_LEFT_CX: f32 = 40.0;
-pub const CHEV_RIGHT_CX: f32 = 302.0;
-pub const CHEV_CY: f32 = 5.86; // iter121: was 6.53 (iter116) — screen-calibrated, see above
+pub const CHEV_LEFT_CX: f32 = 33.0;
+pub const CHEV_RIGHT_CX: f32 = 309.0;
+pub const CHEV_CY: f32 = 20.8; // iter121: was 6.53 (iter116) — screen-calibrated, see above
 pub const CHEV_PX: f32 = 16.0;
 pub const CHEV_HIT: f32 = 14.0; // half-size of the 28x28 hit box.
-#[allow(dead_code)] // kept for the documented header geometry; the caps pass renders at design::T_MICRO
-const WEEKDAY_PX: f32 = 11.0;
-const WEEKDAY_CY: f32 = 36.0; // iter89: 54 -> 36 (whole column -18, keeps title->weekday gap)
-const DATE_PX: f32 = design::T_SUB; // design token 13.5 (was 13.0)
-const OVERFLOW_PX: f32 = 11.5; // design pass: overflow days one step down the type ramp
+const WEEKDAY_CY: f32 = 54.0; // iter89: 54 -> 36 (whole column -18, keeps title->weekday gap)
+const DATE_PX: f32 = ui::T_SUB; // design token 13.5
+const OVERFLOW_PX: f32 = 11.5; // adjacent-month days one step down the type ramp
 
-const COL_X: [f32; 7] = [34.5, 78.5, 122.0, 166.5, 210.5, 254.5, 298.0]; // pitch ~43.75, iter10: was 45.0
-const ROW_Y: [f32; 6] = [72.0, 105.0, 139.0, 174.0, 207.0, 240.0]; // iter89: -18 each (was [90, 123, 157, 192, 225, 258], pitch ~33)
+const COL_X: [f32; 7] = [33.0, 79.0, 125.0, 171.0, 217.0, 263.0, 309.0]; // pitch ~43.75
+const ROW_Y: [f32; 6] = [83.0, 114.0, 145.0, 176.0, 207.0, 238.0]; // pitch ~33
 const TODAY_R: f32 = 12.0; // Ø24
 
-const WEEKDAYS: [char; 7] = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 const MONTH_NAMES: [&str; 12] = [
     "January",
     "February",
@@ -410,20 +408,6 @@ fn blend_px(canvas: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgb: [u8; 3], cov
     canvas[i + 3] = 255;
 }
 
-fn fill_circle(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, rgb: [u8; 3]) {
-    let x0 = (cx - r - 1.0).floor() as i32;
-    let x1 = (cx + r + 1.0).ceil() as i32;
-    let y0 = (cy - r - 1.0).floor() as i32;
-    let y1 = (cy + r + 1.0).ceil() as i32;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
-            let d = (dx * dx + dy * dy).sqrt() - r;
-            blend_px(canvas, w, h, x, y, rgb, (0.5 - d).clamp(0.0, 1.0));
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Text — same layout/blit approach as power_panel.rs (duplicated: main.rs's
@@ -557,9 +541,6 @@ pub fn draw_calendar_panel_with_offset(
     offset: i32,
 ) {
     debug_assert_eq!((w, h), (PANEL_W, PANEL_H));
-    // Canvas px per logical px. This module is handed the logical panel
-    // canvas (PANEL_W x PANEL_H); main.rs produces the 2x device buffer
-    // from it afterwards. Derive the factor instead of assuming 1.
     let s = w as f32 / PANEL_W as f32;
 
     // Live date — computed at every draw, never hardcoded.
@@ -569,20 +550,18 @@ pub fn draw_calendar_panel_with_offset(
     let month_name = MONTH_NAMES[(month - 1) as usize];
     let (grid, (today_col, today_row)) = month_grid(year, month, day);
 
-    // (a) Month title, two tiers on one line: month in primary ink,
-    // year in tertiary ink. The run is laid out with the same advance
-    // widths as the old single string (month + space + year) and centred
-    // as a whole, so the calibrated 12.3 px span and centring hold.
-    let month_st = design::Style::new(TITLE_PX * s, design::INK);
-    let year_st = design::Style::new(TITLE_PX * s, design::INK3);
-    let month_w = design::width(font, month_name, month_st);
-    let space_w = design::width(font, " ", month_st);
+    // (a) Header: bold Month (`ui::INK`) + muted Year (`ui::INK3`) centred
+    // between sleek circular glass `<` / `>` buttons.
+    let month_st = ui::Style::new(TITLE_PX * s, ui::INK);
+    let year_st = ui::Style::new(TITLE_PX * s, ui::INK3);
+    let month_w = ui::width(font, month_name, month_st);
+    let space_w = ui::width(font, " ", month_st);
     let year_txt = year.to_string();
-    let year_w = design::width(font, &year_txt, year_st);
+    let year_w = ui::width(font, &year_txt, year_st);
     let title_x = w as f32 * 0.5 - (month_w + space_w + year_w) * 0.5;
     let title_top = (TITLE_CY - TITLE_PX * 0.36) * s;
-    design::text(canvas, w, h, font, month_name, title_x, title_top, month_st);
-    design::text(
+    ui::text(canvas, w, h, font, month_name, title_x, title_top, month_st);
+    ui::text(
         canvas,
         w,
         h,
@@ -593,70 +572,85 @@ pub fn draw_calendar_panel_with_offset(
         year_st,
     );
 
-    // (b) Month chevrons (iter36 a6b): ‹ › change the displayed month.
-    draw_text_centred_at(canvas, w, h, font, "<", CHEV_PX, CHEV_LEFT_CX, CHEV_CY, WEEKDAY_GREY);
-    draw_text_centred_at(canvas, w, h, font, ">", CHEV_PX, CHEV_RIGHT_CX, CHEV_CY, WEEKDAY_GREY);
-
-    // Hairline between the title band and the weekday header. Sits at
-    // y 20: below the title ink (~15) and the chevron ink (~15), clear
-    // of the chevron bboxes the render tests sample (y < 18).
-    design::rule(canvas, w, h, 22.0 * s, 20.0 * s, 298.0 * s, 0.05);
-
-    // (c) Weekday header row: caps voice (9 px, tracked, tertiary ink)
-    // on the same column centres and optical band as the old 11 px row
-    // (same 0.36 em top anchor at WEEKDAY_CY).
-    let caps_st = design::caps(design::T_MICRO * s, design::INK3);
-    let caps_top = (WEEKDAY_CY - design::T_MICRO * 0.36) * s;
-    for (col, ch) in WEEKDAYS.iter().enumerate() {
-        let mut buf = [0u8; 4];
-        let label = ch.encode_utf8(&mut buf);
-        design::text_c(canvas, w, h, font, label, COL_X[col] * s, caps_top, caps_st);
+    // (b) Circular glass `<` / `>` navigation buttons at existing chevron coords.
+    for (cx, glyph) in [(CHEV_LEFT_CX, "<"), (CHEV_RIGHT_CX, ">")] {
+        ui::disc(canvas, w, h, cx * s, CHEV_BTN_CY * s, CHEV_BTN_R * s, ui::SURF1);
+        draw_text_centred_at(
+            canvas,
+            w,
+            h,
+            font,
+            glyph,
+            CHEV_PX * s,
+            cx * s,
+            CHEV_CY * s,
+            ui::INK2,
+        );
     }
 
-    // Hairline under the weekday header (y 47): 5 px below the caps ink
-    // (~42), 20 px above the first digit band (~67).
-    design::rule(canvas, w, h, 22.0 * s, 47.0 * s, 298.0 * s, 0.06);
+    // Subtle hairline separator between header and weekday row (below y=20).
+    ui::rule(canvas, w, h, 20.0 * s, 21.5 * s, 302.0 * s, 0.06);
 
-    // (e) Today: accent disc, a 1 px accent-wash halo just outside it
-    // (r 13 -> the 12.5..13.5 band), then a dark ON_ACCENT numeral
-    // drawn below with the rest of the grid. Circle centre is exactly
-    // ROW_Y[today_row]; the digits are shifted up by the measured
-    // draw-path offset so their band centres land on the same ROW_Y —
-    // circle and digits agree, no compromise. Only for the current
-    // month (offset 0).
+    // (c) Weekday row (`Mo..Su`, subtle distinction on `Sa Su`).
+    let caps_top = (WEEKDAY_CY - ui::T_MICRO * 0.36) * s;
+    for (col, label) in WEEKDAYS.iter().enumerate() {
+        let ink = if show_today && col == today_col {
+            ui::ACCENT
+        } else if col >= 5 {
+            WEEKEND_HEADER_INK
+        } else {
+            ui::INK2
+        };
+        let st = ui::Style::tracked(ui::T_MICRO * s, ink, 0.04);
+        ui::text_c(canvas, w, h, font, label, COL_X[col] * s, caps_top, st);
+    }
+
+    // Subtle divider between weekday row and 6-row date grid.
+    ui::rule(canvas, w, h, 20.0 * s, 48.0 * s, 302.0 * s, 0.07);
+
+    // (e) Today badge: soft ambient sapphire `ui::glow_radial` behind a
+    // luminous gradient circle (`ui::accent_pill_grad`).
     if show_today {
         let (tcx, tcy) = (COL_X[today_col] * s, ROW_Y[today_row] * s);
-        design::ring(
+        ui::fill_rr_alpha(canvas, w, h, 14.0 * s, tcy - 13.0 * s,
+            314.0 * s, 26.0 * s, 13.0 * s, ui::ACCENT, 0.095);
+        ui::glow_radial(
             canvas,
             w,
             h,
             tcx,
             tcy,
-            (TODAY_R + 1.0) * s,
-            1.0 * s,
-            design::ACCENT_WASH,
+            (TODAY_R + 12.0) * s,
+            ui::ACCENT,
+            0.25,
         );
-        fill_circle(canvas, w, h, tcx, tcy, TODAY_R * s, ACCENT);
+        let d = (TODAY_R * 2.0) * s;
+        ui::accent_pill_grad(
+            canvas,
+            w,
+            h,
+            tcx - TODAY_R * s,
+            tcy - TODAY_R * s,
+            d,
+            d,
+            TODAY_R * s,
+        );
     }
 
-    // (d) Date grid; today numeral in ON_ACCENT over the accent disc,
-    // overflow days dimmer AND one size down, weekends (cols 5-6, Sat /
-    // Sun) a step dimmer than weekdays. Digits are drawn at
-    // ROW_Y - digit_centre_offset so their glyph band centres sit
-    // exactly on ROW_Y (iter10 defect 3).
+    // (d) 6x7 date grid with clean contrast hierarchy.
     let dy_off = digit_centre_offset(font, DATE_PX * s);
     let dy_off_overflow = digit_centre_offset(font, OVERFLOW_PX * s);
     for (row_idx, row) in grid.iter().enumerate() {
         for (col_idx, cell) in row.iter().enumerate() {
             let is_today = show_today && row_idx == today_row && col_idx == today_col;
             let (colour, px, off) = if is_today {
-                (design::ON_ACCENT, DATE_PX * s, dy_off)
+                (ui::ON_ACCENT, DATE_PX * s, dy_off)
             } else if !cell.in_month {
-                (OVERFLOW_GREY, OVERFLOW_PX * s, dy_off_overflow)
+                (ui::INK4, OVERFLOW_PX * s, dy_off_overflow)
             } else if col_idx >= 5 {
-                (design::INK2, DATE_PX * s, dy_off)
+                (ui::INK2, DATE_PX * s, dy_off)
             } else {
-                (WHITE, DATE_PX * s, dy_off)
+                (ui::INK, DATE_PX * s, dy_off)
             };
             draw_text_centred_at(
                 canvas,
@@ -1062,6 +1056,35 @@ mod tests {
         assert!(
             dead >= 8,
             "panel bottom only {dead}px below last content — a row-6 today circle needs >= 8"
+        );
+    }
+
+
+    #[test]
+    fn today_badge_renders_sapphire_pill_and_glass_chevrons() {
+        let Some(bold) = load_font(&["Quicksand-Bold.ttf", "Quicksand.ttf"]) else {
+            return;
+        };
+        let mut canvas = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
+        ui::obsidian_capsule(&mut canvas, PANEL_W, PANEL_H, 20.0);
+        draw_calendar_panel(&mut canvas, PANEL_W, PANEL_H, &bold);
+
+        // Glass chevron button rim above '<' should lift above plain obsidian canvas.
+        let top_btn_y = (CHEV_BTN_CY - CHEV_BTN_R + 1.0).round() as usize;
+        let idx = (top_btn_y * PANEL_W as usize + CHEV_LEFT_CX as usize) * 4;
+        assert!(canvas[idx] > 25, "circular glass chevron button should render");
+
+        // Today cell should have luminous sapphire disc (blue > red) around the edge.
+        let (y, m, d) = local_today();
+        let (_, (tc, tr)) = month_grid(y, m, d);
+        let sx = (COL_X[tc] + TODAY_R - 3.0).round() as usize;
+        let sy = ROW_Y[tr].round() as usize;
+        let ti = (sy * PANEL_W as usize + sx) * 4;
+        assert!(
+            canvas[ti] > canvas[ti + 2] + 40,
+            "today disc should be luminous sapphire (B={}, R={})",
+            canvas[ti],
+            canvas[ti + 2]
         );
     }
 

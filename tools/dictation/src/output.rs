@@ -1,5 +1,7 @@
 //! output: deliver transcribed text (stdout + direct typing). No audio output.
 
+use anyhow::{anyhow, Context, Result};
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,27 +22,22 @@ fn typing_target(wayland: bool, x11: bool) -> Choice {
     }
 }
 
-/// Max chars typed per command: Linux per-arg limit is ~128 KiB (E2BIG); stay well under.
-const MAX_TYPED_CHARS: usize = 100_000;
-
 /// type text into the focused window + stdout
-pub fn deliver(text: &str) {
-    println!("{text}");
+pub fn deliver(text: &str) -> Result<()> {
+    writeln!(std::io::stdout().lock(), "{text}").context("writing transcription to stdout")?;
 
-    let typed = clamp_for_typing(flatten_newlines(text));
+    let typed = flatten_newlines(text);
 
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let x11 = std::env::var_os("DISPLAY").is_some();
-    let ok = match typing_target(wayland, x11) {
-        Choice::WlType => {
-            type_text("wtype", &[], &typed)
-                || type_text("xdotool", &["type", "--", "-delay", "0"], &typed)
-        }
-        Choice::Xdotool => type_text("xdotool", &["type", "--", "-delay", "0"], &typed),
-        Choice::None => false,
-    };
-    if !ok {
-        eprintln!("static-dictation: typing unavailable (no wtype/xdotool or no display)");
+    match typing_target(wayland, x11) {
+        Choice::WlType => type_text("wtype", &["-d", "1", "-"], &typed),
+        Choice::Xdotool => type_text(
+            "xdotool",
+            &["type", "--clearmodifiers", "--delay", "1", "--file", "-"],
+            &typed,
+        ),
+        Choice::None => Err(anyhow!("typing unavailable: no Wayland or X11 display")),
     }
 }
 
@@ -54,30 +51,33 @@ fn flatten_newlines(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
-/// Guard against E2BIG: keep the typed arg under the OS per-arg limit.
-fn clamp_for_typing(text: String) -> String {
-    if text.chars().count() <= MAX_TYPED_CHARS {
-        text
-    } else {
-        eprintln!("static-dictation: transcription exceeds {MAX_TYPED_CHARS} chars, truncating typed text");
-        text.chars().take(MAX_TYPED_CHARS).collect()
-    }
-}
-
-/// Type text as if from a keyboard via a typing tool. wtype types raw; xdotool needs `type --`.
-/// shortcut: no per-char pacing on Wayland; some apps reject instant text, revisit if reported
-fn type_text(bin: &str, args: &[&str], text: &str) -> bool {
-    match Command::new(bin)
+fn type_text(bin: &str, args: &[&str], text: &str) -> Result<()> {
+    let seconds = (15 + text.chars().count().saturating_mul(20) / 1000).clamp(15, 600);
+    let deadline = format!("{seconds}s");
+    let mut child = Command::new("timeout")
+        .args(["--signal=TERM", "--kill-after=2s", &deadline, bin])
         .args(args)
-        .arg(text)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    {
-        Ok(o) => o.status.success(),
-        Err(_) => false,
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("could not start {bin}"))?;
+    let written = child
+        .stdin
+        .take()
+        .context("typing process stdin unavailable")?
+        .write_all(text.as_bytes());
+    let result = child
+        .wait_with_output()
+        .with_context(|| format!("waiting for {bin}"))?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "{bin} exited with {}: {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
     }
+    written.with_context(|| format!("sending text to {bin}"))
 }
 
 #[cfg(test)]
@@ -111,5 +111,27 @@ mod tests {
         assert_eq!(flatten_newlines("a\rb\nc"), "a b c");
         assert_eq!(flatten_newlines("no newlines"), "no newlines");
         assert_eq!(flatten_newlines(""), "");
+    }
+
+    #[test]
+    fn long_unicode_text_is_sent_without_argument_limits_or_truncation() {
+        let text = "日本語 Straße café ".repeat(12_000);
+        assert!(text.len() > 131_072);
+        type_text("sh", &["-c", "cat >/dev/null"], &text).unwrap();
+        assert_eq!(flatten_newlines(&text), text);
+    }
+
+    #[test]
+    fn failed_keyboard_delivery_returns_the_actual_error() {
+        let error = type_text(
+            "sh",
+            &[
+                "-c",
+                "cat >/dev/null; echo keyboard-unavailable >&2; exit 1",
+            ],
+            "hello",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("keyboard-unavailable"));
     }
 }

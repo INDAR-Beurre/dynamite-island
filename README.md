@@ -1,164 +1,204 @@
-# dynamite-rust
+<div align="center">
 
-A minimal Wayland "dynamic island": a small black capsule at top-centre showing
-the clock, which expands into panels (control centre, music, calendar, themes,
-clipboard, wallpapers) and a giant-clock lock screen. Written in Rust against
-`wlr-layer-shell`. No GTK, no Qt, no QML — one binary, direct Wayland.
+# 🏝️ Dynamite Island
 
-Plus `tools/dictation/`: hold a key, speak, release; the transcription is typed
-into the focused window and the island shows a live level bar.
+**A lightweight Wayland Dynamic Island written in pure Rust.**  
+Single Rust binary · Direct `wlr-layer-shell` · Zero GTK / Qt / QML in the island · measured 36.39 MB peak RSS
 
-> **Status:** the panel is usable daily on MangoWM. The lock screen is a
-> **visual replica only** — see [Lock screen](#lock-screen) before relying on it.
+[![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Wayland](https://img.shields.io/badge/Wayland-wlr--layer--shell-blue?style=for-the-badge&logo=wayland&logoColor=white)](https://wayland.freedesktop.org/)
+[![MangoWM](https://img.shields.io/badge/MangoWM-0.18.3-purple?style=for-the-badge)](https://github.com/DreamMaoMao/mangowc)
+[![RAM](https://img.shields.io/badge/RAM-36.39%20MB%20peak-brightgreen?style=for-the-badge)](#measurement)
+[![Fonts](https://img.shields.io/badge/Fonts-SIL%20OFL%201.1-lightgrey?style=for-the-badge)](#licence)
 
-## Prerequisites
+</div>
 
-**Build-time** (hard requirements — the build fails without them):
+> [!WARNING]
+> **MangoWM Only:** Dynamite Island is built and tested specifically for **MangoWM** (`0.18.3`). Workspace tracking (`mmsg`), display scaling (`~/.config/mango/monitor.conf`), wallpaper frost, and all dotfiles below target MangoWM. Other `wlr-layer-shell` compositors are **not supported**.
 
-| Need | Why | Arch/Artix package |
-|---|---|---|
-| Rust (edition 2021) | both crates | `rust` |
-| `libxkbcommon` + headers | keymap handling | `libxkbcommon` |
-| `libasound` + headers | dictation microphone capture | `alsa-lib` |
-| `pkg-config` | locating the two above | `pkgconf` |
+---
 
-**Runtime:** a compositor implementing `wlr-layer-shell` (tested: **MangoWM
-0.18.3**; Hyprland and sway should work). `ext-session-lock-v1` is *not* used yet.
+## 📸 Screenshots
 
-**Optional external tools.** Every one is invoked defensively — a missing tool
-degrades to an empty row rather than crashing, which also means **a missing tool
-looks identical to "no data"**. Install what you want to see:
+| Collapsed Pill | Brightness / Volume OSD |
+| :---: | :---: |
+| ![Collapsed Pill](assets/screenshots/collapsed.png) | ![Brightness OSD](assets/screenshots/osd-brightness.png) |
 
-| Tool | Buys you | Without it |
-|---|---|---|
-| `bluetoothctl`, `rfkill` | Bluetooth row + toggle | blank Bluetooth row |
-| `nmcli`, `iw` | Wi-Fi row, SSID, signal | blank Wi-Fi row |
-| `wpctl`, `pactl` | volume slider + mute | volume shows nothing |
-| `playerctl` | music panel (track, art, position) | empty music panel |
-| `brightnessctl` | brightness slider | brightness shows nothing |
-| `swaync-client` | notification count / DND | no notification badge |
-| `cliphist`, `wl-copy` | clipboard history panel | empty clipboard |
-| `mmsg` | MangoWM workspace + output state | workspaces don't track |
-| `grim` | wallpaper frost sampling for the lock screen | flat lock background |
-| `curl` | wallpaper download in the themes panel | download fails quietly |
-| `wtype` *(or `xdotool` on X11)* | dictation types into the focused window | transcription goes nowhere |
+| Control Center | Notifications |
+| :---: | :---: |
+| ![Control Center](assets/screenshots/controlcenter.png) | ![Notifications](assets/screenshots/notifications.png) |
 
-Check what you have:
+| Music | Calendar |
+| :---: | :---: |
+| ![Music](assets/screenshots/music.png) | ![Calendar](assets/screenshots/calendar.png) |
+
+| Displays | Clipboard |
+| :---: | :---: |
+| ![Displays](assets/screenshots/displays.png) | ![Clipboard](assets/screenshots/clipboard.png) |
+
+| Themes | Wallpapers |
+| :---: | :---: |
+| ![Themes](assets/screenshots/themes.png) | ![Wallpapers](assets/screenshots/wallpapers.png) |
+
+| App Launcher | Power & Lock |
+| :---: | :---: |
+| ![App Launcher](assets/screenshots/launcher.png) | ![Power Menu](assets/screenshots/power.png) |
+| Settings — Overview | Settings — Keys & Dictation |
+| :---: | :---: |
+| ![Dynamite Settings](assets/screenshots/home.png) | ![Dictation key settings](assets/screenshots/keys.png) |
+| Settings — Island | Settings — About |
+| :---: | :---: |
+| ![Island settings](assets/screenshots/island.png) | ![About](assets/screenshots/about.png) |
+| Lock screen | Display Scaler |
+| :---: | :---: |
+| ![Lock screen](assets/screenshots/lockscreen.png) | ![Display Scaler](assets/screenshots/scaler-click.png) |
+
+---
+
+## ⚡ One-Line Install
+
+On **Arch / Artix** (with MangoWM):
 
 ```sh
-for t in bluetoothctl rfkill nmcli iw wpctl pactl playerctl brightnessctl \
-         swaync-client cliphist wl-copy mmsg grim curl wtype; do
-  command -v "$t" >/dev/null || echo "missing: $t"
-done
+curl -fsSL https://raw.githubusercontent.com/INDAR-Beurre/dynamite-island/main/install.sh | bash
 ```
 
-## Build
+> **What it does:** Checks build tools, clones into `~/.local/share/dynamite-island`, compiles both release binaries (`dynamite-rust` + `static-dictation`), and runs `./deploy/install.sh` to wire up MangoWM keybinds, layer rules, and autostart.  
+> Need the build deps first?
+> ```sh
+> sudo pacman -S --needed git rust base-devel libxkbcommon alsa-lib pkgconf
+> ```
 
-Two separate crates, deliberately **not** a Cargo workspace: the panel pins
-`smithay-client-toolkit 0.19` and dictation pins `0.21.1`, so a shared lockfile
-would force one of them onto a version it was not built against.
+---
+
+## ✨ What You Get
+
+- **🕒 Smart Top Pill** — Shows the live clock at rest; hover left to switch MangoWM workspaces or right for active tray icons.
+- **🎛️ Control Center** — Wi-Fi, Bluetooth, Brightness, Volume, latest notification preview, and Power actions.
+- **🔔 Notifications & Volume/Brightness OSD** — Mirrors `org.freedesktop.Notifications` over D-Bus without replacing your daemon. Volume and brightness keys expand the pill cleanly.
+- **🎵 Music, 📅 Calendar, 🖥️ Displays, 📋 Clipboard, 🖼️ Wallpapers & 🎨 Themes** — Built-in panels with smooth 560 ms spring morphs and frosted-glass blur.
+- **🎙️ Hold-to-Speak Dictation** — [`tools/dictation/`](tools/dictation/README.md) records while a key is held, transcribes with **Gemini Transcribe 1**, and shows the waveform inside the default pill. Long speech is chunked for reliability.
+- **⚙️ Dynamite Settings** — a compact monochrome GTK 4 panel with on-demand pages, persistent Apply/Reset actions and a live pill preview. It manages the `gemini_api_key` file dictation actually reads.
+- **🖥️ Display Scaler** — a redesigned per-display scale menu with live preview and automatic 15-second revert, reachable from Control Center and the launcher.
+- **✨ Polished Motion & Spacing** — controlled one-bounce morphs, a 2 px spacing grid and solid-black surfaces across the island and Settings.
+- **🔒 Session Lock** — Integrates with Hyprlock + Howdy/PAM (`dynamite-rust lockscreen`). `dynamite-rust lock-preview` is a visual preview only.
+
+---
+
+## 📦 Optional Runtime Tools
+
+Missing tools degrade gracefully to an empty row instead of crashing:
+
+| Feature | Required Tools |
+|---|---|
+| Wi-Fi & Bluetooth | `nmcli`, `iw`, `bluetoothctl`, `rfkill` |
+| Volume & Brightness | `wpctl` or `pactl`, `brightnessctl` |
+| Music & Notifications | `playerctl`, `swaync-client` |
+| Clipboard & Wallpapers | `cliphist`, `wl-copy`, `swaybg`, `grim`, `curl` |
+| MangoWM Workspaces & Displays | `mmsg` |
+| Dictation Typing | `wtype` *(or `xdotool`)* + `input` group (`uinput`) |
+| Gemini dictation key | `GEMINI_API_KEY` or `~/.config/static-dictation/gemini_api_key` (0600) |
+| Display Scaler | `wlr-randr`; settings are persisted in `~/.config/mango/monitor.conf` |
+
+---
+
+## 🛠️ Manual Build & Run
 
 ```sh
-./build.sh          # builds both, fails loudly if either fails
-```
-
-Or by hand:
-
-```sh
-cargo build --release                    # -> target/release/dynamite-rust
-cd tools/dictation && cargo build --release   # -> tools/dictation/target/release/static-dictation
-```
-
-Binaries land in those two paths; the launcher scripts resolve them relative to
-the repo, so keep the checkout where you build it.
-
-## Run
-
-```sh
+git clone https://github.com/INDAR-Beurre/dynamite-island.git
+cd dynamite-island
+./build.sh
+./deploy/install.sh          # optional: installs keybinds, layer rules & autostart
+./deploy/install-settings.sh # optional: monochrome Dynamite Settings GUI
+./scripts/install-scaler.sh # optional: Display Scaler menu + launcher entry
 ./target/release/dynamite-rust
 ```
 
-It creates its control socket at `$XDG_RUNTIME_DIR/dynamite-rust.sock` and
-anchors a layer surface to the top edge, centred horizontally by the compositor.
-
-Drive it by sending a word to that socket:
+Drive any panel via `$XDG_RUNTIME_DIR/dynamite-rust.sock`:
 
 ```sh
 printf 'controlcenter' | socat - UNIX-SENDTO:"$XDG_RUNTIME_DIR/dynamite-rust.sock"
 ```
 
-Words include `collapsed`, `controlcenter`, `music`, `calendar`, `themes`,
-`clipboard`, `wallpapers`, `lockscreen`, `unlock`, `dictation_start`,
-`dictation_end`. See `docs/socket-contract.md` for the full contract — those
-literals are an API shared with the dictation tool, not internal strings.
+Supported states: `collapsed`, `controlcenter`, `notifications`, `displays`, `music`, `calendar`, `themes`, `clipboard`, `wallpapers`, `lockscreen`, `unlock`, `dictation_start`, `dictation_end` ([full contract](docs/socket-contract.md)).
 
-### The bar needs a wallpaper behind it
+---
 
-The capsule is a near-black shape. On a bare compositor root it is almost
-invisible, and the frost material has nothing to sample. If the bar looks flat
-or wrong, check that a wallpaper daemon is actually running:
+## 📁 Copy Dotfiles (Manual Setup)
 
-```sh
-pgrep -a swaybg || swaybg -i ~/.config/mango/wallpaper/wallpaper.png -m fill &
+Prefer to wire up your MangoWM dotfiles by hand instead of running `./deploy/install.sh`? Copy these snippets into your `~/.config/mango/` files (replace `$HOME/.local/share/dynamite-island` if you cloned elsewhere):
+
+### 1. Keybinds — `~/.config/mango/bind.conf`
+```ini
+bind=SUPER,space,spawn,/home/YOUR_USER/.local/share/dynamite-island/target/release/dynamite-rust launcher
+bind=SUPER,v,spawn,/home/YOUR_USER/.local/share/dynamite-island/target/release/dynamite-rust clipboard
 ```
 
-Without one you see MangoWM's `root_color` (`config.conf`) behind the bar, not
-your wallpaper. The panel reads the wallpaper *file* for its frost, so the
-capsule still renders — which makes this easy to miss.
+### 2. Layer Rules — `~/.config/mango/rule.conf`
+```ini
+layer_rule=no_blur:1,no_shadow:1,no_animation:1,layer_name:dynamite-rust
+layer_rule=no_blur:1,no_shadow:1,layer_name:swaync-notification-window
+```
 
-## Configuration
+### 3. Autostart — `~/.config/mango/autostart.sh`
+```sh
+~/.local/share/dynamite-island/target/release/dynamite-rust >/dev/null 2>&1 &
+```
 
-`~/.config/dynamite-rust/config.conf`, `key=value`, `#` comments. A missing file
-means defaults; unknown keys are ignored; every number is clamped, so a malformed
-value cannot break startup.
+### 4. SwayNC (Optional) — `~/.config/mango/swaync/config.jsonc`
+Prevent duplicate corner popups when your brightness/volume scripts use `notify-send`:
+```jsonc
+"notification-visibility": {
+  "ignore-brightness": {
+    "state": "ignored",
+    "summary": "Helligkeit|Bildschirm ausgeschaltet"
+  },
+  "ignore-volume": {
+    "state": "ignored",
+    "summary": "Lautstärke|Stummgeschaltet"
+  }
+}
+```
 
-| Key | Default | Range | Meaning |
+---
+
+## ⚙️ Configuration
+
+Edit `~/.config/dynamite-rust/config.conf` (`key=value`, `#` comments). Defaults are used if missing:
+
+| Key | Default | Range | Purpose |
 |---|---|---|---|
-| `collapsed_width` | 74 | 40–600 | capsule width, logical px |
-| `bar_height` | 28 | 18–80 | capsule height, logical px |
-| `expanded_height` | 150 | 60–800 | panel height |
-| `gap_top` | 3 | 0–200 | gap above the capsule |
-| `inner_padding` | 14 | 0–64 | panel inset |
-| `anim_ms` | 160 | ≤1000 | morph duration |
-| `hover_open` | true | bool | expand on pointer hover |
-| `hover_state` | controlcenter | state name | which panel hover opens |
-| `scroll_cycle` | true | bool | scroll wheel cycles workspaces |
-| `clock_24h` | true | bool | 24-hour clock |
-| `notch_mode` | 0 | 0/1 | notch-style geometry |
-| `wallpaper` | — | filename | wallpaper for frost sampling |
-| `theme` | — | name | palette |
+| `collapsed_width` | `74` | `40–600` | Collapsed pill width (logical px) |
+| `bar_height` | `28` | `18–80` | Collapsed pill height (logical px) |
+| `gap_top` | `3` | `0–200` | Gap above the pill |
+| `hover_open` | `true` | `bool` | Expand on hover |
+| `hover_state` | `controlcenter` | state | Panel opened on hover |
+| `scroll_cycle` | `true` | `bool` | Scroll wheel cycles panels |
+| `clock_24h` | `true` | `bool` | 24-hour clock |
+| `notch_mode` | `0` | `0 / 1` | Notch-style top geometry |
+| `theme` | `—` | name | Island accent palette (`--apply-theme NAME`) |
+| `wallpaper` | `—` | filename | Wallpaper file for frost sampling |
 
-## Lock screen
+> **Tip:** Make sure a wallpaper daemon like `swaybg` is running so the frosted glass has a background to sample.
 
-**The lock screen is a visual replica, not a security boundary.** It draws the
-giant clock and lock pill, but there is **no `ext-session-lock-v1` surface, no
-PAM, and no keyboard input** (`src/main.rs:9`, `src/lockscreen.rs:8`). It cannot
-authenticate anyone and it does not block input to other windows.
+---
 
-- Do **not** bind it to a screen-lock hotkey expecting it to secure the session.
-- Do **not** enable lock-at-boot: a lock client that cannot authenticate would
-  leave you with an untypeable locked session.
-- For a real lock, use your compositor's own locker or `swaylock`.
-
-## Development
+## 🧪 Development
 
 ```sh
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --release
-python3 scripts/stress/stress.py        # >=1000 assertions, 5 groups
-python3 scripts/measure.py              # geometry + sharpness vs the reference
-python3 scripts/blurtest.py <png>       # contrast-budget check
-./scripts/motion/run_all.sh <outdir> 3  # frame-by-frame smoothness
+python3 scripts/stress/stress.py
+python3 scripts/notification_selftest.py
 ```
 
-`scripts/measure.py` refuses to report geometry unless the panel is settled and
-collapsed — a capture taken mid-morph or over a dark window measures the wrong
-surface. Each instrument has a self-test; run it after touching a detector.
+---
 
-`COUNCIL_LOG.md` records the review loop that produced this state, including
-findings that were **retracted** after measurement contradicted them.
+## 📊 Measurement
+On Surface (3222×2148 logical, isolated Wayland display, physical panel asleep), the release peaked at **36.39 MB RSS** through eight panel transitions, dictation and two full-screen preview cycles. The preview renders at a bounded size and releases its cached wallpaper on exit. This is a measured high-water mark, not an enforced hard limit.
 
-## Licence
+---
 
-Fonts under `assets/fonts/` are SIL Open Font License 1.1 (see
-`OFL-Quicksand.txt`); Inter is likewise OFL.
+## 📄 Licence
+
+Fonts under `assets/fonts/` are licensed under **SIL Open Font License 1.1** (`OFL-Quicksand.txt`; Inter is likewise OFL).

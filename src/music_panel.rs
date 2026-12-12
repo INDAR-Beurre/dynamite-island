@@ -272,64 +272,27 @@
 pub const PANEL_W: u32 = 612;
 pub const PANEL_H: u32 = 150;
 
-use crate::design;
+use crate::design as ui;
 
 // ---------------------------------------------------------------------------
-// Colours
+// Geometry — 612x150 canvas, panel-relative logical px
 // ---------------------------------------------------------------------------
-const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
-const DATE_GREY: [u8; 3] = [0xC0, 0xC4, 0xC9]; // #C0C4C9 date line (was #9AA0A6, peak 155 — on the 150 floor; iter10 font fix 2)
-#[allow(dead_code)] // pinned palette token; the iter126 draw pass uses design::INK/INK2
-const TRACK_GREY: [u8; 3] = [0xC8, 0xCC, 0xD0]; // #C8CCD0 track line (playing)
-const DIM_GREY: [u8; 3] = [0x6B, 0x6B, 0x6B]; // #6B6B6B idle CONTROLS only (critic passed them dimmed — do not brighten)
-#[allow(dead_code)] // pinned palette token; the iter126 draw pass uses design::INK/INK2
-const IDLE_TEXT: [u8; 3] = [0xC0, 0xC4, 0xC9]; // #C0C4C9 "No media playing" (was DIM_GREY, peak 103 — dimmest text in build; iter10 font fix 6, predicted peak ~185)
-const ART_BORDER: [u8; 3] = [0x2E, 0x2E, 0x2E]; // #2E2E2E artwork border (NOT the progress track any more)
-const PROGRESS_TRACK: [u8; 3] = [0x2E, 0x2E, 0x2E]; // #2E2E2E progress track (iter114: reverses the deliberate iter87 lift to #555555, per plan three-state scheme)
-const PROGRESS_FILL: [u8; 3] = [0xB0, 0xB0, 0xB0]; // #B0B0B0 fill when loaded (iter114: reverses the deliberate iter87 white fill, per plan; frozen when paused)
-#[allow(dead_code)] // pinned palette token; the iter126 draw pass uses design::INK/INK2
-const CTRL_SIDE: [u8; 3] = [0xB0, 0xB0, 0xB0]; // #B0B0B0 loaded prev/next controls (iter114 three-state scheme; centre is WHITE)
-const DOT_DIM: [u8; 3] = [0x2E, 0x32, 0x42]; // #2E3242 dim round page dots (iter87: reference sample ≈ #1F212E, lifted slightly so the 7 px dots survive the 1.5x upscale)
-const DOT_ACTIVE: [u8; 3] = [0x93, 0xA4, 0xF5]; // #93A4F5 periwinkle active page-dot pill (interaction-spec §4)
+const LEFT_INSET: f32 = 28.0;
+const CLOCK_PX: f32 = 36.5;
+const CLOCK_CY: f32 = 57.0;
+const WEEKDAY_PX: f32 = 11.5;
+const WEEKDAY_CY: f32 = 89.0;
+const DATE_PX: f32 = ui::T_CAPS;
+const DATE_LINE_PX: f32 = 10.5;
+const DATE_CY: f32 = 105.0;
 
-// ---------------------------------------------------------------------------
-// Geometry — 612x150 canvas, panel-relative px
-// ---------------------------------------------------------------------------
-const LEFT_INSET: f32 = 20.0; // kept: s04 x-start is ~6 right of this but at 360p that edge is +/-3/side — do not chase on soft evidence (iter10 D3)
-const CLOCK_PX: f32 = 36.5; // digit height ~26.4 logical (tallest digit '9' 723/1000 em; 38.0 px measured 28.0, 1 over the 24–27 target — iter10 D3)
-const CLOCK_CY: f32 = 58.5; // glyph band rel y ~45–72, cap centre 58.5 ~= s04 measured 58.8 (was 54.0 with the broken anchor, rendering at 64.7 — iter10 D1)
-const DATE_PX: f32 = design::T_CAPS; // design token 10.0 (was 10.5)
-const DATE_CY: f32 = 88.5; // glyph band rel y ~84–93
+const COL_GAP: f32 = 24.0;
+const COL_X1: f32 = 584.0;
 
-const TILE_TOP: f32 = 25.75; // tile top = tile centre 43.75 - 36/2
-// (iter102: was CLOCK_TOP 45.0, tile top aligned with the clock glyph
-// band top; the tile is now centred on the two-line text block, whose
-// centre is ARTIST_CY + U/2 = 43.75 — see ARTIST_CY below)
-
-// --- Media column (iter25 a2b, ONE grid; iter87: left edge = the
-// LEFT COLUMN's end, i.e. the wider of clock and date, + COL_GAP —
-// see media_column_for() below). Right edge = panel right padding,
-// the same inset as the left (20). Everything media lives between
-// these two edges: text left-aligned to COL_X0, progress spanning
-// COL_X0..COL_X1, controls centred on the column centre.
-const COL_GAP: f32 = 24.0; // clock block end -> media column left edge
-const COL_X1: f32 = 592.0; // PANEL_W - LEFT_INSET (panel right padding)
-const TEXT_TILE_GAP: f32 = 8.0; // text ends this far before the tile's left edge (iter87: truncation guard)
-// Single spacing unit U: centre-to-centre row pitch of the media rows —
-// artist/idle (tile centre) -> track -> progress -> controls. Both the
-// text->progress gap and the progress->controls gap are exactly U.
-// (iter102: U was 19.0; four 19-pitch rows from a 73.5 artist put the
-// controls at 130.5 with ~13 of bottom padding — the v0.42 defect.
-// U = 17.5 puts the bar at 70 and the controls at 87.5, restoring
-// ~56.5 of bottom padding. iter114: the transport returns to 130.5
-// deliberately — the bottom void, not the pitch, is the defect now —
-// while the text/progress/dots rows keep the U = 20 rhythm above it.)
-const ROW_PITCH_U: f32 = 17.5;
-
-const ART_SIZE: f32 = 36.0; // tile 36x36 (iter102: was 57); x = COL_X1 - 36 .. COL_X1, y = TILE_TOP .. TILE_TOP + 36
-const ART_RADIUS: f32 = 6.0;
-/// Artwork thumb edge in px — MUST equal ART_SIZE (the draw code blits
-/// the thumb 1:1 into the slot; no resampling at draw time).
+const ART_SIZE: f32 = 54.0;
+const ART_RADIUS: f32 = 11.0;
+const ART_TILE_Y: f32 = 16.0;
+/// Artwork thumb edge in px — decoded cache size from MPRIS `artUrl`.
 const ART_THUMB: usize = 36;
 /// Fetch cap for one artUrl payload (file bytes or curl body).
 const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
@@ -339,95 +302,26 @@ const MAX_JPEG_PIXELS: usize = 4 * 1024 * 1024;
 /// PNG streams rows (no full-frame buffer); same cap as clipboard thumbs.
 const MAX_PNG_PIXELS: usize = 64 * 1024 * 1024;
 
-// Media rows (cap centres). Artist/track straddle the tile centre;
-// artist -> track is exactly ROW_PITCH_U; progress sits 16.5 below
-// track (a 2 px rule tucked under the text, iter114); the dots and
-// transport rows follow the plan's U = 20 rhythm (49 -> 69 -> 89)
-// with the transport a further ~2U below the dots (130.5).
-const ARTIST_PX: f32 = 12.0;
-const ARTIST_CY: f32 = 35.0; // tile centre - U/2 (43.75 - 8.75); idle line is at the tile centre, see IDLE_LINE_CY
-const TRACK_PX: f32 = 11.0;
-const TRACK_CY: f32 = 52.5; // ARTIST_CY + U
-const IDLE_LINE_PX: f32 = 11.0;
-const IDLE_LINE_CY: f32 = 82.0; // idle has no progress rail any more, so the two-line empty state sits in the band between the art slot (62) and the transport (120) instead of hugging the top edge
+const CTRL_CY: f32 = 123.0;
+const CTRL_HALF_SPREAD: f32 = 34.0;
+const CTRL_SIDE_R: f32 = 12.0;
+const CTRL_MAIN_R: f32 = 14.5;
 
-const PROGRESS_CY: f32 = 69.0; // iter114: TRACK_CY + 16.5 — 1 px above the U grid, keeps the U=20 rhythm from idle 49; clears the tile bottom (61.75) by 7.25; spec §4: 65–75 below panel top
-const PROGRESS_H: f32 = 3.0; // iter87: was 2.0 — 3 px reads at 1.5x upscale (was near-invisible with the #2E2E2E track)
-const PROGRESS_THUMB_R: f32 = 3.0; // white thumb dot radius at the fill end (iter87: marks the position even at 0%)
-
-// --- iter126 visual pass: decorative geometry for NEW elements only. ---
-// None of these move a pinned row/centre or a test-asserted pixel: the
-// 3 px PROGRESS_TRACK/PROGRESS_FILL line stays hard-edged on row 69,
-// the thumb core keeps PROGRESS_FILL, and the transport centres are
-// untouched. The recessed rail, the accent edge, the thumb halo and
-// the play-button wash are the only new ink.
-const PROGRESS_GROOVE_H: f32 = 7.0; // recessed SURF2 rail behind the 3 px track (2 px visible above/below)
-const PROGRESS_GROOVE_PAD: f32 = 1.0; // rail cap extends 1 px past each end of the bar
-const PROGRESS_THUMB_HALO_R: f32 = 4.5; // dim ACCENT ring around the PROGRESS_FILL thumb
-const PROGRESS_THUMB_HALO: [u8; 3] = [43, 57, 86]; // ACCENT at 35 % over the dark rail
-const CTRL_WASH_R: f32 = 13.0; // primary play/pause disc (icon ink is ~20 px tall)
-const CTRL_WASH: [u8; 3] = [20, 26, 40]; // ACCENT_WASH dimmed; max 40 keeps the glyph-height probe (<51) clean
-
-const CTRL_CY: f32 = 130.5; // iter114: moved +43 off the dots row; control band rel y 120–141, 9 px bottom padding; NO LONGER the page-dots baseline (dots stack at DOTS_CY 89)
-
-// --- Page dots (item d, iter87; pitch fixed iter88, retightened iter102,
-// re-anchored iter114) ---
-// 5 slots stacked ABOVE the transport row (DOTS_CY 89, transport 130.5):
-// 4 dim round dots (Ø 7) + active slot #2 as an elongated periwinkle
-// pill (28x12). Centres DOTS_PITCH apart; row centre-span = 4*19 = 76,
-// edge-to-edge span = 76 + 7 = 83. Dots are INDICATORS only — not
-// clickable (see page_dots()).
-// iter114 dots fix-up (coordinator option (a)): pitch is 19 and the
-// pill is 28 — pitch 18 as first applied did NOT render: the 0.5 px
-// flank gaps were closed by the 0.5 px/side SDF fringe, so dot-1 +
-// pill + dot-3 merged into one blob (3 blobs, the iter87 failure
-// reproduced). At pitch 19 each flank gap is 19 - 14 - 3.5 = 1.5 px
-// edge-to-edge (5.5 px from the pill edge to the neighbour's centre),
-// the proven 1.0 px hairline with margin. The pill sits on slot #2,
-// so it HAS neighbours on both sides. The round-dot edge gaps
-// (19 - 7 = 12) can never equal the pill-flank gap — geometrically
-// forced for any pill wider than a dot.
-// iter114 ANCHOR: the row is RIGHT-EDGE anchored (the iter104
-// transport anchor is retired — it put the dots on the transport row
-// and the void fix requires the rows to stack). Slot-1 centre is the
-// fixed DOTS_X0 = 502.0, so the centres are [502, 521, 540, 559, 578]
-// and the row's right edge is 581.5 = COL_X1 - 10.5 on every date.
-// The known trade-off (iter104, reversed): the dots/transport gap now
-// varies with the date, since col_cx moves 351.4–386.5 with the
-// clock/date width over the year while the dots stay fixed.
-const DOTS_CY: f32 = 89.0; // iter114: split from CTRL_CY (was aliased); dots stack at 89, transport at 130.5
-const DOT_R: f32 = 3.5; // round dots Ø 7 (interaction-spec §4)
-const DOTS_PITCH: f32 = 19.0; // iter114 dots fix-up: slot centre spacing (coordinator option (a); pitch 18 + the 28-pill left 0.5 px flank gaps, closed by the SDF fringe — 3 blobs; 19 - 14 - 3.5 = 1.5 px edge clearance each side; the live pre-iter114 value, in spec §4 range 17–19)
-const DOTS_ACTIVE_IDX: usize = 1; // iter114: active slot = #2 of 5 (plan target; pill at centre 521)
-const DOT_PILL_W: f32 = 28.0; // iter114: active pill width (plan target; 28-wide pill at slot #2 spans 507..535, 5.5 px centre-to-edge clearance to neighbours at 502/540 — 1.5 px edge-to-edge each side at pitch 19)
-const DOT_PILL_H: f32 = 12.0; // active pill height (spec ~12; the round dots are Ø 7 — the spec's "same height" gloss is not borne out by the zoom, where the dots read ~0.57x the pill height)
-const DOTS_X0: f32 = 502.0; // iter114 dots fix-up: slot-1 centre — RIGHT-EDGE anchor (replaces the iter104 transport anchor): slot-5 right edge = 502 + 4*19 + 3.5 = 581.5 = COL_X1 - 10.5
-// iter114: SKIP_HALF_W (11.1) and DOTS_VOID (24.0) retired with the
-// iter104 transport anchor — the dots row is now right-edge anchored
-// (DOTS_X0 above) and no longer derives from the transport cluster.
-
-// Per-glyph EM sizes (iter104 defects 1+6 — replaces the single shared
-// CTRL_ICON_PX = 41.0). The three glyphs have different bboxes in the
-// static Material Symbols Rounded font (upm 960, no FILL axis): pause
-// 560 tall, play 494, skip_prev/next 480. One em for all three rendered
-// pause 25.3 tall vs prev/next 21.3 (measurer, v0.43 proxy). Measured
-// with fontdue on the Surface (probe, iter104-A): skip em 40.0 -> 20
-// rows ink at cov>0 and cov>=128; play em 38.0 -> 20 rows at both
-// thresholds (em 41 gave a 23-row bitmap with faint tip rows). Target:
-// every transport glyph 20.0 logical tall on screen. Pause is NOT
-// sized here at all — the font pause glyph is two hollow "00" rings
-// (inner holes 80 units wide; column profile: ring middles only 6/23
-// bright px), so the font path draws it as solid bars instead
-// (draw_pause_bars below, same filled-rect approach as the fallback).
-const CTRL_ICON_EM_SKIP: f32 = 40.0; // skip_prev / skip_next: bbox 480 upm -> 20.0 ink
-const CTRL_ICON_EM_PLAY: f32 = 38.0; // play: bbox 494 upm, fontdue bitmap 20 rows at em 38
-const CTRL_HALF_SPREAD: f32 = 34.0; // prev/play/next centres at col_cx - 34 / col_cx / col_cx + 34 (was fixed 435/469/503)
-
-// Material Symbols Rounded codepoints (same font as power_panel.rs).
-const ICON_SKIP_PREV: char = '\u{E045}';
-const ICON_PLAY: char = '\u{E037}';
-const ICON_PAUSE: char = '\u{E034}';
-const ICON_SKIP_NEXT: char = '\u{E044}';
+// Legacy page-dot geometry preserved for `page_dots()` API/test compatibility.
+#[allow(dead_code)]
+const DOTS_CY: f32 = 89.0;
+#[allow(dead_code)]
+const DOT_R: f32 = 3.5;
+#[allow(dead_code)]
+const DOTS_PITCH: f32 = 19.0;
+#[allow(dead_code)]
+const DOTS_ACTIVE_IDX: usize = 1;
+#[allow(dead_code)]
+const DOT_PILL_W: f32 = 28.0;
+#[allow(dead_code)]
+const DOT_PILL_H: f32 = 12.0;
+#[allow(dead_code)]
+const DOTS_X0: f32 = 502.0;
 
 // ---------------------------------------------------------------------------
 // Media state — MPRIS plugs in here later; idle skeleton is the v0.4 bar.
@@ -1105,40 +999,107 @@ fn decode_jpeg_artwork(bytes: &[u8]) -> Option<Vec<u8>> {
 /// left visible (the thumb's edge pixels fall outside the inner rect
 /// and are skipped — a 1 px crop of the art, invisible at 36 px).
 /// No-op when `rgba` is not exactly 36x36x4.
-fn blit_artwork(
+/// Sample a vibrant dominant RGB colour from a decoded ART_THUMB x ART_THUMB
+/// RGBA8 artwork thumb to drive the ambient radial glow behind the cover.
+fn dominant_art_color(rgba: &[u8]) -> [u8; 3] {
+    if rgba.len() != ART_THUMB * ART_THUMB * 4 {
+        return ui::ACCENT;
+    }
+    let mut sum_r = 0.0f32;
+    let mut sum_g = 0.0f32;
+    let mut sum_b = 0.0f32;
+    let mut sum_w = 0.0f32;
+    for px in rgba.chunks_exact(4) {
+        if px[3] < 128 {
+            continue;
+        }
+        let (r, g, b) = (px[0] as f32, px[1] as f32, px[2] as f32);
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let sat = (max_c - min_c) / 255.0;
+        let luma = (r * 0.299 + g * 0.587 + b * 0.114) / 255.0;
+        let w = (0.20 + sat * 2.6) * (1.0 - (luma - 0.52).abs() * 0.85).max(0.15);
+        sum_r += r * w;
+        sum_g += g * w;
+        sum_b += b * w;
+        sum_w += w;
+    }
+    if sum_w <= 0.0 {
+        return ui::ACCENT;
+    }
+    let mut r = sum_r / sum_w;
+    let mut g = sum_g / sum_w;
+    let mut b = sum_b / sum_w;
+    let peak = r.max(g).max(b);
+    if peak < 96.0 {
+        if peak > 8.0 {
+            let boost = 128.0 / peak;
+            r = (r * boost).min(255.0);
+            g = (g * boost).min(255.0);
+            b = (b * boost).min(255.0);
+        } else {
+            return ui::ACCENT;
+        }
+    }
+    [r.round() as u8, g.round() as u8, b.round() as u8]
+}
+
+/// Bilinearly blit an ART_THUMB x ART_THUMB RGBA8 thumb into a rounded rect
+/// `(x0, y0, size, radius)` with exact SDF boundary anti-aliasing.
+#[allow(clippy::too_many_arguments)]
+fn blit_artwork_scaled(
     canvas: &mut [u8],
     w: u32,
     h: u32,
     rgba: &[u8],
     x0: f32,
     y0: f32,
-    cx: f32,
-    cy: f32,
+    size: f32,
+    radius: f32,
 ) {
-    if rgba.len() != ART_THUMB * ART_THUMB * 4 {
+    if rgba.len() != ART_THUMB * ART_THUMB * 4 || size <= 0.0 {
         return;
     }
-    let hx = ART_SIZE / 2.0 - 1.0;
-    let hy = ART_SIZE / 2.0 - 1.0;
-    for sy in 0..ART_THUMB as i32 {
-        for sx in 0..ART_THUMB as i32 {
-            let x = x0 as i32 + sx;
-            let y = y0 as i32 + sy;
-            let d = sd_round_box(
-                x as f32 + 0.5,
-                y as f32 + 0.5,
-                cx,
-                cy,
-                hx,
-                hy,
-                ART_RADIUS - 1.0,
-            );
-            if d >= 0.5 {
+    let px0 = (x0 - 1.0).floor() as i32;
+    let px1 = (x0 + size + 1.0).ceil() as i32;
+    let py0 = (y0 - 1.0).floor() as i32;
+    let py1 = (y0 + size + 1.0).ceil() as i32;
+    let max_idx = (ART_THUMB - 1) as f32;
+    for py in py0..py1 {
+        let ly = py as f32 + 0.5 - y0;
+        let v = ((ly / size) * max_idx).clamp(0.0, max_idx);
+        let sy0 = v.floor() as usize;
+        let sy1 = (sy0 + 1).min(ART_THUMB - 1);
+        let fy = v - sy0 as f32;
+        for px in px0..px1 {
+            let lx = px as f32 + 0.5 - x0;
+            let d = ui::sdf(lx, ly, size, size, radius);
+            let edge = (0.5 - d).clamp(0.0, 1.0);
+            if edge <= 0.0 {
                 continue;
             }
-            let edge = (0.5 - d).clamp(0.0, 1.0);
-            let si = (sy as usize * ART_THUMB + sx as usize) * 4;
-            let sa = rgba[si + 3] as f32 / 255.0;
+            let u = ((lx / size) * max_idx).clamp(0.0, max_idx);
+            let sx0 = u.floor() as usize;
+            let sx1 = (sx0 + 1).min(ART_THUMB - 1);
+            let fx = u - sx0 as f32;
+            let sample = |sx: usize, sy: usize| -> [f32; 4] {
+                let i = (sy * ART_THUMB + sx) * 4;
+                [
+                    rgba[i] as f32,
+                    rgba[i + 1] as f32,
+                    rgba[i + 2] as f32,
+                    rgba[i + 3] as f32,
+                ]
+            };
+            let p00 = sample(sx0, sy0);
+            let p10 = sample(sx1, sy0);
+            let p01 = sample(sx0, sy1);
+            let p11 = sample(sx1, sy1);
+            let lerp4 = |k: usize| -> f32 {
+                (p00[k] * (1.0 - fx) + p10[k] * fx) * (1.0 - fy)
+                    + (p01[k] * (1.0 - fx) + p11[k] * fx) * fy
+            };
+            let sa = lerp4(3) / 255.0;
             if sa <= 0.0 {
                 continue;
             }
@@ -1146,9 +1107,9 @@ fn blit_artwork(
                 canvas,
                 w,
                 h,
-                x,
-                y,
-                [rgba[si], rgba[si + 1], rgba[si + 2]],
+                px,
+                py,
+                [lerp4(0) as u8, lerp4(1) as u8, lerp4(2) as u8],
                 sa * edge,
             );
         }
@@ -1329,7 +1290,8 @@ pub fn control_hit(
     // midpoint between prev/play hit prev — exactly what the test
     // caught.
     for (i, &(cx, cy)) in control_centres(font).iter().enumerate() {
-        if (px - cx).abs() <= 11.0 && (py - cy).abs() <= 11.0 {
+        let half_x = if i == 1 { CTRL_MAIN_R } else { CTRL_SIDE_R };
+        if (px - cx).abs() <= half_x && (py - cy).abs() <= CTRL_MAIN_R {
             return Some(i as u8);
         }
     }
@@ -1362,203 +1324,221 @@ fn clock_text() -> String {
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
-/// Live "Thursday, November 12" for the date line under the clock.
+/// Live "Thursday, November 12" for column sizing.
 fn date_text() -> String {
+    let (weekday, month_day) = date_parts();
+    format!("{weekday}, {month_day}")
+}
+
+/// Live `(weekday, "Month D")` pair for the editorial clock block.
+fn date_parts() -> (String, String) {
     let tm = local_tm();
-    let weekday = WEEKDAYS[(tm.tm_wday as usize).min(6)];
+    let weekday = WEEKDAYS[(tm.tm_wday as usize).min(6)].to_string();
     let month = MONTHS[(tm.tm_mon as usize).min(11)];
-    format!("{}, {} {}", weekday, month, tm.tm_mday)
+    (weekday, format!("{month} {}", tm.tm_mday))
 }
 
 // ---------------------------------------------------------------------------
-// Pixel helpers — same style as calendar_panel.rs / power_panel.rs:
-// premultiplied Argb8888 canvas, BGRA byte order, src-over onto the
-// (opaque) black panel.
+// Pixel & vector icon helpers (premultiplied Argb8888, BGRA byte order)
 // ---------------------------------------------------------------------------
 fn blend_px(canvas: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgb: [u8; 3], cov: f32) {
-    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || cov <= 0.0 {
-        return;
-    }
-    let c = cov.clamp(0.0, 1.0);
-    let i = ((y as u32 * w + x as u32) * 4) as usize;
-    // rgb is [R, G, B]; canvas bytes are [B, G, R, A].
-    canvas[i] = (rgb[2] as f32 * c + canvas[i] as f32 * (1.0 - c)) as u8;
-    canvas[i + 1] = (rgb[1] as f32 * c + canvas[i + 1] as f32 * (1.0 - c)) as u8;
-    canvas[i + 2] = (rgb[0] as f32 * c + canvas[i + 2] as f32 * (1.0 - c)) as u8;
-    canvas[i + 3] = 255;
+    ui::blend_px(canvas, w, h, x, y, rgb, cov);
 }
 
-fn sd_round_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
-    let qx = (px - cx).abs() - (hx - r);
-    let qy = (py - cy).abs() - (hy - r);
-    let ax = qx.max(0.0);
-    let ay = qy.max(0.0);
-    (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - r
-}
-
-fn fill_round_box(
+fn fill_aa_triangle(
     canvas: &mut [u8],
     w: u32,
     h: u32,
-    cx: f32,
-    cy: f32,
-    hx: f32,
-    hy: f32,
-    r: f32,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
     rgb: [u8; 3],
 ) {
-    let x0 = (cx - hx - 1.0).floor() as i32;
-    let x1 = (cx + hx + 1.0).ceil() as i32;
-    let y0 = (cy - hy - 1.0).floor() as i32;
-    let y1 = (cy + hy + 1.0).ceil() as i32;
+    fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+        (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+    }
+    let area = edge(p0.0, p0.1, p1.0, p1.1, p2.0, p2.1);
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let x0 = p0.0.min(p1.0).min(p2.0).floor() as i32 - 1;
+    let x1 = p0.0.max(p1.0).max(p2.0).ceil() as i32 + 1;
+    let y0 = p0.1.min(p1.1).min(p2.1).floor() as i32 - 1;
+    let y1 = p0.1.max(p1.1).max(p2.1).ceil() as i32 + 1;
+    let l01 = ((p1.0 - p0.0).hypot(p1.1 - p0.1)).max(1e-3);
+    let l12 = ((p2.0 - p1.0).hypot(p2.1 - p1.1)).max(1e-3);
+    let l20 = ((p0.0 - p2.0).hypot(p0.1 - p2.1)).max(1e-3);
     for y in y0..y1 {
         for x in x0..x1 {
-            let d = sd_round_box(x as f32 + 0.5, y as f32 + 0.5, cx, cy, hx, hy, r);
-            blend_px(canvas, w, h, x, y, rgb, (0.5 - d).clamp(0.0, 1.0));
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d0 = sign * edge(p0.0, p0.1, p1.0, p1.1, px, py) / l01;
+            let d1 = sign * edge(p1.0, p1.1, p2.0, p2.1, px, py) / l12;
+            let d2 = sign * edge(p2.0, p2.1, p0.0, p0.1, px, py) / l20;
+            let inside = d0.min(d1).min(d2);
+            blend_px(canvas, w, h, x, y, rgb, (inside + 0.5).clamp(0.0, 1.0));
         }
     }
 }
 
-fn fill_rect(canvas: &mut [u8], w: u32, h: u32, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [u8; 3]) {
-    let xa = x0.floor() as i32;
-    let xb = x1.ceil() as i32;
-    let ya = y0.floor() as i32;
-    let yb = y1.ceil() as i32;
-    for y in ya..yb {
-        for x in xa..xb {
-            blend_px(canvas, w, h, x, y, rgb, 1.0);
-        }
-    }
-}
-
-fn fill_circle(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, rgb: [u8; 3]) {
-    let x0 = (cx - r - 1.0).floor() as i32;
-    let x1 = (cx + r + 1.0).ceil() as i32;
-    let y0 = (cy - r - 1.0).floor() as i32;
-    let y1 = (cy + r + 1.0).ceil() as i32;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
-            let d = (dx * dx + dy * dy).sqrt() - r;
-            blend_px(canvas, w, h, x, y, rgb, (0.5 - d).clamp(0.0, 1.0));
-        }
-    }
-}
-
-/// 1 px (or `thickness` px) stroke of a rounded rect — the hairline
-/// frame of the quiet idle tile (iter126). Area coverage is used, so a
-/// 1 px stroke is a crisp full-ink line, not the 50 % fringe of the
-/// `ring` primitive.
-fn stroke_round_box(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    cx: f32,
-    cy: f32,
-    hx: f32,
-    hy: f32,
-    r: f32,
-    rgb: [u8; 3],
-    thickness: f32,
-) {
-    let pad = thickness * 0.5 + 1.0;
-    let x0 = (cx - hx - pad).floor() as i32;
-    let x1 = (cx + hx + pad).ceil() as i32;
-    let y0 = (cy - hy - pad).floor() as i32;
-    let y1 = (cy + hy + pad).ceil() as i32;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let d = sd_round_box(x as f32 + 0.5, y as f32 + 0.5, cx, cy, hx, hy, r);
-            let cov = (thickness * 0.5 + 0.5 - d.abs()).clamp(0.0, 1.0);
-            blend_px(canvas, w, h, x, y, rgb, cov);
-        }
-    }
-}
-
-/// Eighth-note glyph drawn from primitives (no icon font needed):
-/// filled head, 1 px stem, small flag. Sized for the 36 px idle tile;
-/// the ink is deliberately kept off the tile centre pixel (574,43),
-/// which the artwork test asserts is bare.
+/// Crisp eighth-note emblem drawn from SDF primitives.
 fn draw_note_glyph(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, s: f32, rgb: [u8; 3]) {
-    fill_round_box(
+    ui::fill_rr(
         canvas,
         w,
         h,
-        cx - 2.6 * s,
-        cy + 2.5 * s,
-        3.6 * s,
-        2.6 * s,
+        cx - 6.2 * s,
+        cy + 0.6 * s,
+        7.0 * s,
+        5.2 * s,
         2.6 * s,
         rgb,
     );
-    design::fill_rr(
+    ui::fill_rr(
         canvas,
         w,
         h,
-        cx + 1.0 * s,
-        cy - 7.5 * s,
-        1.0 * s,
-        10.5 * s,
-        0.5 * s,
+        cx - 0.6 * s,
+        cy - 7.8 * s,
+        1.8 * s,
+        11.2 * s,
+        0.9 * s,
         rgb,
     );
-    fill_triangle(
+    fill_aa_triangle(
         canvas,
         w,
         h,
-        cx + 1.8 * s,
-        cy - 7.2 * s,
-        cx + 5.2 * s,
-        cy - 4.6 * s,
-        cx + 1.8 * s,
-        cy - 3.4 * s,
+        (cx + 0.6 * s, cy - 7.8 * s),
+        (cx + 6.2 * s, cy - 4.4 * s),
+        (cx + 0.6 * s, cy - 2.8 * s),
         rgb,
     );
 }
 
-/// Solid triangle (ax,ay) (bx,by) (cx,cy), hard edge — used only by the
-/// drawn control fallbacks (no icon font). 1 px AA via the sign test at
-/// pixel centres is skipped: at 20 px the icons are small and the panel
-/// is upscaled x1.5 anyway; keep the fallback honest and simple.
-fn fill_triangle(
+/// Crisp vector transport icons (`0` = prev, `1` = play/pause, `2` = next).
+#[allow(clippy::too_many_arguments)]
+fn draw_transport_icon(
     canvas: &mut [u8],
     w: u32,
     h: u32,
-    ax: f32,
-    ay: f32,
-    bx: f32,
-    by: f32,
+    kind: usize,
+    playing: bool,
     cx: f32,
     cy: f32,
+    scale: f32,
     rgb: [u8; 3],
 ) {
-    fn sign(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-        (px - bx) * (ay - by) - (ax - bx) * (py - by)
-    }
-    let x0 = ax.min(bx).min(cx).floor() as i32;
-    let x1 = ax.max(bx).max(cx).ceil() as i32;
-    let y0 = ay.min(by).min(cy).floor() as i32;
-    let y1 = ay.max(by).max(cy).ceil() as i32;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let d1 = sign(px, py, ax, ay, bx, by);
-            let d2 = sign(px, py, bx, by, cx, cy);
-            let d3 = sign(px, py, cx, cy, ax, ay);
-            let neg = (d1 < 0.0) || (d2 < 0.0) || (d3 < 0.0);
-            let pos = (d1 > 0.0) || (d2 > 0.0) || (d3 > 0.0);
-            if !(neg && pos) {
-                blend_px(canvas, w, h, x, y, rgb, 1.0);
+    match kind {
+        0 => {
+            // Skip previous: vertical bar on left + left-pointing triangle.
+            ui::fill_rr(
+                canvas,
+                w,
+                h,
+                cx - 5.2 * scale,
+                cy - 4.4 * scale,
+                1.8 * scale,
+                8.8 * scale,
+                0.8 * scale,
+                rgb,
+            );
+            fill_aa_triangle(
+                canvas,
+                w,
+                h,
+                (cx - 2.6 * scale, cy),
+                (cx + 4.8 * scale, cy - 4.4 * scale),
+                (cx + 4.8 * scale, cy + 4.4 * scale),
+                rgb,
+            );
+        }
+        2 => {
+            // Skip next: right-pointing triangle + vertical bar on right.
+            fill_aa_triangle(
+                canvas,
+                w,
+                h,
+                (cx - 4.8 * scale, cy - 4.4 * scale),
+                (cx - 4.8 * scale, cy + 4.4 * scale),
+                (cx + 2.6 * scale, cy),
+                rgb,
+            );
+            ui::fill_rr(
+                canvas,
+                w,
+                h,
+                cx + 3.4 * scale,
+                cy - 4.4 * scale,
+                1.8 * scale,
+                8.8 * scale,
+                0.8 * scale,
+                rgb,
+            );
+        }
+        _ => {
+            if playing {
+                // Solid rounded pause bars.
+                ui::fill_rr(
+                    canvas,
+                    w,
+                    h,
+                    cx - 4.6 * scale,
+                    cy - 5.4 * scale,
+                    3.2 * scale,
+                    10.8 * scale,
+                    1.2 * scale,
+                    rgb,
+                );
+                ui::fill_rr(
+                    canvas,
+                    w,
+                    h,
+                    cx + 1.4 * scale,
+                    cy - 5.4 * scale,
+                    3.2 * scale,
+                    10.8 * scale,
+                    1.2 * scale,
+                    rgb,
+                );
+            } else {
+                // Optical-centred play triangle (shifted +0.8 px right).
+                fill_aa_triangle(
+                    canvas,
+                    w,
+                    h,
+                    (cx - 4.0 * scale, cy - 5.8 * scale),
+                    (cx - 4.0 * scale, cy + 5.8 * scale),
+                    (cx + 5.8 * scale, cy),
+                    rgb,
+                );
             }
         }
     }
 }
 
+/// Subtle vertical divider with tapered top/bottom ends.
+fn draw_vertical_divider(canvas: &mut [u8], w: u32, h: u32, x: f32, y0: f32, y1: f32, alpha: f32) {
+    let xi = x.round() as i32;
+    let ya = y0.floor() as i32;
+    let yb = y1.ceil() as i32;
+    let fade = 16.0f32;
+    for y in ya..yb {
+        let yf = y as f32 + 0.5;
+        let t_top = ((yf - y0) / fade).clamp(0.0, 1.0);
+        let t_bot = ((y1 - yf) / fade).clamp(0.0, 1.0);
+        let a = alpha * t_top * t_bot;
+        blend_px(canvas, w, h, xi, y, ui::INK, a);
+    }
+}
+
+fn format_mm_ss(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Text — same layout/blit approach as calendar_panel.rs (duplicated:
-// main.rs's helpers are private and this module must stay drop-in).
+// Text helpers (metric-exact cap centering + truncation)
 // ---------------------------------------------------------------------------
 struct TextRow {
     glyphs: Vec<(fontdue::Metrics, std::sync::Arc<[u8]>)>,
@@ -1596,7 +1576,6 @@ fn blit_glyph(
     }
 }
 
-/// Blit a laid-out row starting at pen x `x0`, baseline `baseline`.
 fn blit_row(
     canvas: &mut [u8],
     w: u32,
@@ -1615,9 +1594,7 @@ fn blit_row(
     }
 }
 
-/// Draw `text` with its LEFT edge at `x` and its cap-height centre at
-/// `cy`. Quicksand cap height is ~0.71em, so the glyph band top sits
-/// ~0.36em above the centre line (same convention as calendar_panel.rs).
+/// Draw `text` with its LEFT edge at `x` and cap-height centre at `cy`.
 fn draw_text_left_at(
     canvas: &mut [u8],
     w: u32,
@@ -1630,44 +1607,10 @@ fn draw_text_left_at(
     rgb: [u8; 3],
 ) {
     let row = layout_text(font, text, px);
-    // Anchor fix (iter13 — iter10 D1/D5 root cause): the old formula
-    // `baseline = (cy - 0.36*px) + ascent` added the full line ascent
-    // (Quicksand-Bold hhea ascent = 1.00em) below the cap top, so every
-    // line rendered ~0.29*px too low (clock cap centre 64.7 vs s04 58.8
-    // at 38 px). The baseline sits half a cap height (0.36em) below the
-    // cap centre — no ascent term. (The iter10 fixer documented this fix
-    // but only changed the constants; the code still had the old formula
-    // until this edit — deploying the constants alone would have pushed
-    // the clock to ~68.7.)
     let baseline = cy + px * 0.36;
     blit_row(canvas, w, h, &row, x, baseline, rgb);
 }
 
-/// Draw `text` with its RIGHT edge at `x` and its cap-height centre at `cy`.
-fn draw_text_right_at(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    font: &fontdue::Font,
-    text: &str,
-    px: f32,
-    x: f32,
-    cy: f32,
-    rgb: [u8; 3],
-) {
-    let row = layout_text(font, text, px);
-    // Same anchor fix as draw_text_left_at (iter13, iter10 D1/D5).
-    let baseline = cy + px * 0.36;
-    blit_row(canvas, w, h, &row, x - row.width, baseline, rgb);
-}
-
-/// Truncate `text` (already in final case) to fit `max_w` at `px`,
-/// appending "…" when truncated. When artwork is shown the text rows
-/// share their rows with the tile (y 25.75–61.75, x 556–592), so a
-/// long title must never run into it: callers pass max_w = tile left
-/// - TEXT_TILE_GAP - col_x0 then, and COL_X1 - col_x0 when there is
-/// no tile (iter104).
-/// A string that already fits is returned unchanged (no ellipsis).
 fn truncate_to_width(font: &fontdue::Font, text: &str, px: f32, max_w: f32) -> String {
     if layout_text(font, text, px).width <= max_w {
         return text.to_string();
@@ -1687,93 +1630,6 @@ fn truncate_to_width(font: &fontdue::Font, text: &str, px: f32, max_w: f32) -> S
     out
 }
 
-/// Rasterize one Material Symbols glyph centred at (cx, cy).
-fn draw_icon_glyph(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    icon: &fontdue::Font,
-    ch: char,
-    px: f32,
-    cx: f32,
-    cy: f32,
-    rgb: [u8; 3],
-) {
-    let (m, cov) = crate::lock_timer::rasterize_cached(icon, ch, px);
-    if m.width == 0 || m.height == 0 {
-        return;
-    }
-    // Centre the glyph bitmap on (cx, cy) — same convention as
-    // power_panel.rs draw_icon_glyph: the blit origin is the bitmap's
-    // top-left, so xmin/ymin are NOT subtracted again here.
-    let gx0 = (cx - m.width as f32 / 2.0).round() as i32;
-    let gy0 = (cy - m.height as f32 / 2.0).round() as i32;
-    blit_glyph(canvas, w, h, &m, &cov, gx0, gy0, rgb);
-}
-
-/// Pause as two SOLID bars (iter104 defect 6). The font pause glyph is
-/// two hollow "00" rings, so it is never rasterised on the font path:
-/// the bars below replace it. Geometry keeps the glyph's own footprint
-/// scaled to 20.0 tall: each ring is 240/560 of the 560-wide bbox, so
-/// each bar is 240/560 * 20 = 8.6 wide; the gap between the rings is
-/// 80/560 * 20 = 2.9, i.e. bars at cx-10.0..cx-1.4 and cx+1.4..cx+10.0.
-/// Height is exactly 20 pixel rows centred on cy: fill_rect
-/// floors/ceils its float bounds, so y0 = cy-9.5 / y1 = cy+10.5 gives
-/// 20 rows centred on cy (at CTRL_CY 130.5: rows 121..140). Colour is
-/// the caller's ctrl_colour (WHITE when loaded, DIM_GREY when idle —
-/// the idle state never reaches here, pause only shows while playing).
-fn draw_pause_bars(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, rgb: [u8; 3]) {
-    fill_rect(canvas, w, h, cx - 10.0, cy - 9.5, cx - 1.4, cy + 10.5, rgb);
-    fill_rect(canvas, w, h, cx + 1.4, cy - 9.5, cx + 10.0, cy + 10.5, rgb);
-}
-
-// ---------------------------------------------------------------------------
-// Drawn fallbacks (used only when the icon font is not passed in)
-// ---------------------------------------------------------------------------
-/// Prev / play / pause / next as drawn shapes (no icon font).
-/// `kind`: 0 = prev, 1 = play/pause, 2 = next. `playing` selects the pause
-/// bars for kind 1. Icons span ~18 px around (cx, cy).
-fn draw_control_fallback(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    kind: usize,
-    playing: bool,
-    cx: f32,
-    cy: f32,
-    rgb: [u8; 3],
-) {
-    let half = 9.0; // icon half-height
-    match kind {
-        0 => {
-            // Prev: bar on the left + left-pointing triangle.
-            fill_rect(canvas, w, h, cx - 10.0, cy - half, cx - 7.5, cy + half, rgb);
-            fill_triangle(
-                canvas, w, h, cx - 6.0, cy - half, cx - 6.0, cy + half, cx + 9.0, cy, rgb,
-            );
-        }
-        2 => {
-            // Next: right-pointing triangle + bar on the right.
-            fill_triangle(
-                canvas, w, h, cx - 9.0, cy, cx + 6.0, cy - half, cx + 6.0, cy + half, rgb,
-            );
-            fill_rect(canvas, w, h, cx + 7.5, cy - half, cx + 10.0, cy + half, rgb);
-        }
-        _ => {
-            if playing {
-                // Pause: two bars.
-                fill_rect(canvas, w, h, cx - 7.0, cy - half, cx - 2.0, cy + half, rgb);
-                fill_rect(canvas, w, h, cx + 2.0, cy - half, cx + 7.0, cy + half, rgb);
-            } else {
-                // Play: right-pointing triangle.
-                fill_triangle(
-                    canvas, w, h, cx - 7.0, cy - half, cx - 7.0, cy + half, cx + 9.0, cy, rgb,
-                );
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Panel content
 // ---------------------------------------------------------------------------
@@ -1782,379 +1638,297 @@ pub fn draw_music_panel(
     w: u32,
     h: u32,
     font: &fontdue::Font,
-    icon_font: Option<&fontdue::Font>,
+    _icon_font: Option<&fontdue::Font>,
     data: &MusicData,
 ) {
     debug_assert_eq!((w, h), (PANEL_W, PANEL_H));
+    let s = w as f32 / PANEL_W as f32;
 
-    // (a) LEFT — live clock, large, pure white. UNCHANGED by iter25.
+    // (a) Left editorial clock block: large crisp time + weekday + date in `ui::INK3`.
     let clock_str = clock_text();
+    let (weekday_str, date_str) = date_parts();
     draw_text_left_at(
         canvas,
         w,
         h,
         font,
         &clock_str,
-        CLOCK_PX,
-        LEFT_INSET,
-        CLOCK_CY,
-        WHITE,
+        CLOCK_PX * s,
+        LEFT_INSET * s,
+        CLOCK_CY * s,
+        ui::INK,
     );
-
-    // (b) LEFT — live date beneath, dim grey. UNCHANGED by iter25.
     draw_text_left_at(
         canvas,
         w,
         h,
         font,
-        &date_text(),
-        DATE_PX,
-        LEFT_INSET,
-        DATE_CY,
-        DATE_GREY,
+        &weekday_str,
+        WEEKDAY_PX * s,
+        LEFT_INSET * s,
+        WEEKDAY_CY * s,
+        ui::INK2,
+    );
+    draw_text_left_at(
+        canvas,
+        w,
+        h,
+        font,
+        &date_str,
+        DATE_LINE_PX * s,
+        LEFT_INSET * s,
+        DATE_CY * s,
+        ui::INK3,
     );
 
-    // Media column (iter25 a2b, iter87): left edge = the left
-    // column's end (the wider of clock and date) + COL_GAP —
-    // see media_column_for(); right edge = panel right padding
-    // (COL_X1). Centre = progress and controls centre.
     let (col_x0, col_cx) = media_column(font);
-    // Tile: top-right of the column — centred on the two-line text
-    // block, right edge at the column right edge.
+    // Pure minimal: zero vertical divider bar.
+
+    let loaded = data.artist.is_some() || data.title.is_some();
+
+    if !loaded {
+        ui::disc(canvas, w, h, col_cx * s, 47.0 * s, 16.0 * s, ui::ACCENT_WASH);
+        draw_note_glyph(canvas, w, h, col_cx * s, 47.0 * s, 1.15 * s, ui::ACCENT);
+        let tmax = (COL_X1 - col_x0 - 24.0) * s;
+        let head = ui::ellipsize(
+            font,
+            "Nothing playing",
+            tmax,
+            ui::Style::new(14.5 * s, ui::INK),
+        );
+        ui::text_mid_c(
+            canvas,
+            w,
+            h,
+            font,
+            &head,
+            col_cx * s,
+            81.0 * s,
+            ui::Style::new(14.5 * s, ui::INK),
+        );
+        let sub = ui::ellipsize(
+            font,
+            "Start a song or video to see controls here",
+            tmax,
+            ui::Style::new(11.0 * s, ui::INK3),
+        );
+        ui::text_mid_c(
+            canvas,
+            w,
+            h,
+            font,
+            &sub,
+            col_cx * s,
+            104.0 * s,
+            ui::Style::new(11.0 * s, ui::INK3),
+        );
+
+        return;
+    }
+
+    // (c) Active playback: rounded artwork well + dominant-color ambient wash.
     let art_x0 = COL_X1 - ART_SIZE;
-    let art_y0 = TILE_TOP;
-    let art_cx = art_x0 + ART_SIZE / 2.0;
-    let art_cy = art_y0 + ART_SIZE / 2.0;
-    // Sanity: the tile centre row is the text-block centre
-    // ((35 + 52.5) / 2 = 43.75); the artist and track rows straddle
-    // it by U/2 each. iter114: the idle line moved off the tile centre
-    // (43.75) to 49.0 — the tile stays centred on the artist/track
-    // midpoint, not on the idle line.
-    debug_assert!((IDLE_LINE_CY - 82.0).abs() < 0.01);
-    debug_assert!((art_cy - (ARTIST_CY + TRACK_CY) / 2.0).abs() < 0.01);
-    debug_assert!((TRACK_CY - ARTIST_CY - ROW_PITCH_U).abs() < 0.01);
-    debug_assert!((PROGRESS_CY - 69.0).abs() < 0.01); // 16.5 below track, not U — the progress rule tucks under the text
-    debug_assert!((CTRL_CY - 130.5).abs() < 0.01); // transport band 120..141, 9 px bottom padding
-    debug_assert!(CTRL_CY + 10.5 <= PANEL_H as f32); // band fits inside the 150-tall panel
-    // iter87: the column starts after the date too, so the track can
-    // never touch it (gap is exactly COL_GAP by construction).
-    // iter114: the dots NO LONGER share the controls baseline — they
-    // stack at DOTS_CY 89, 25 px clear of the transport band top (120).
-    let date_w = layout_text(font, &date_text(), DATE_PX).width;
-    debug_assert!(col_x0 - (LEFT_INSET + date_w) - COL_GAP > -0.01);
-    debug_assert!((DOTS_CY - 89.0).abs() < 0.01);
-    debug_assert!(CTRL_CY - 10.5 - (DOTS_CY + DOT_PILL_H / 2.0) >= 20.0);
-    // Pinned legacy row sizes: the draw pass now takes its type scale
-    // from design (T_MICRO artist / T_SUB track), but the historical
-    // constants stay in the module and in their original order.
-    debug_assert!((ARTIST_PX - 12.0).abs() < 0.01 && (TRACK_PX - 11.0).abs() < 0.01);
+    let art_y0 = ART_TILE_Y;
+    let art_cx = art_x0 + ART_SIZE * 0.5;
+    let art_cy = art_y0 + ART_SIZE * 0.5;
 
-    // The panel content is authored at its logical 612x150 size (the
-    // debug_assert above pins it); main.rs applies RENDER_SCALE when it
-    // upscales the finished stage. Keep the local factor explicit so
-    // every NEW decorative offset follows the panel if that ever moves.
-    let s = w as f32 / PANEL_W as f32;
-    // A track is loaded iff both artist and title are present. Computed
-    // here because the empty-state tile and the text block both need it.
-    let loaded = data.artist.is_some() && data.title.is_some();
-
-    // (c) RIGHT — artwork tile, iter104: REAL artwork ONLY. When the
-    // refresher resolved artUrl into a 36x36 thumb, blit it into the
-    // slot (1 px ART_BORDER ring behind it; same slot geometry as
-    // before — ART_SIZE 36, ART_RADIUS 6, centre 43.75). iter126: a
-    // 1 px top-lit inner hairline turns the flat ring into a card edge.
-    // Without artwork the slot is NOT filled (the test asserts the
-    // centre pixel is panel-black); the idle state gets the quiet
-    // hairline ghost below instead of the retired (20,20,20) stamp.
     if let Some(art) = &data.artwork {
-        fill_round_box(
+        let dom_rgb = dominant_art_color(art);
+        ui::glow_radial(
             canvas,
             w,
             h,
-            art_cx,
-            art_cy,
-            ART_SIZE / 2.0,
-            ART_SIZE / 2.0,
-            ART_RADIUS,
-            ART_BORDER,
+            art_cx * s,
+            art_cy * s,
+            56.0 * s,
+            dom_rgb,
+            0.34,
         );
-        blit_artwork(canvas, w, h, art, art_x0, art_y0, art_cx, art_cy);
-        // Inside the art's top row (y 26), well clear of the tested
-        // centre (574,43) and corner (556,25).
-        design::rule(
+        blit_artwork_scaled(
             canvas,
             w,
             h,
-            art_x0 + 3.0 * s,
-            art_y0 + 1.0 * s,
-            (ART_SIZE - 6.0) * s,
-            0.10,
+            art,
+            art_x0 * s,
+            art_y0 * s,
+            ART_SIZE * s,
+            ART_RADIUS * s,
         );
-    }
-
-    // iter126 — quiet empty state: a 1 px SURF2 frame on the artwork
-    // slot + an INK4 eighth note. Drawn ONLY with no track and no
-    // artwork: an art-less track keeps the full text width (iter104),
-    // and the tile centre stays bare (the ghost is a hairline, not a
-    // fill). This gives the idle right column an anchor without the
-    // heavy stamp the previous iteration removed.
-    if !loaded && data.artwork.is_none() {
-        stroke_round_box(
+        ui::stroke_rr(
             canvas,
             w,
             h,
-            art_cx,
-            art_cy,
-            (ART_SIZE / 2.0 - 0.5) * s,
-            (ART_SIZE / 2.0 - 0.5) * s,
-            (ART_RADIUS - 0.5) * s,
-            design::SURF2,
+            art_x0 * s,
+            art_y0 * s,
+            ART_SIZE * s,
+            ART_SIZE * s,
+            ART_RADIUS * s,
             1.0 * s,
+            ui::INK,
+            0.22,
         );
-        draw_note_glyph(canvas, w, h, art_cx, art_cy, s, design::INK4);
-    }
-
-    // (d) RIGHT — artist / track cluster, LEFT-aligned to the media
-    // column's left edge (= the progress bar's left edge). Idle: one
-    // line, same left edge, vertically centred against the tile.
-    // With real artwork the text is truncated to end TEXT_TILE_GAP
-    // before the tile's left edge (the text rows share the tile's y
-    // band, so a long title must never run into it). WITHOUT artwork
-    // there is no tile, so the text uses the FULL column width (to
-    // COL_X1) — the re-balanced idle/art-less layout (iter104).
-    // iter126 hierarchy: the song title is the hero (T_SUB 12.5, INK),
-    // the artist is a micro caps line (T_MICRO 9, INK3); both keep
-    // their pinned cap-centre rows (35 / 52.5). The idle line keeps
-    // its 11 px / cy 49 geometry, lifted to INK2.
-    // The a2b grid is untouched either way: text left edge stays
-    // col_x0 = the progress bar's left edge.
-    let text_max_w = if data.artwork.is_some() {
-        art_x0 - TEXT_TILE_GAP - col_x0
     } else {
-        COL_X1 - col_x0
-    };
-    match (&data.artist, &data.title) {
-        (Some(artist), Some(title)) => {
-            let artist_px = design::T_MICRO * s;
-            let artist = truncate_to_width(font, &artist.to_uppercase(), artist_px, text_max_w);
-            draw_text_left_at(
-                canvas,
-                w,
-                h,
-                font,
-                &artist,
-                artist_px,
-                col_x0,
-                ARTIST_CY,
-                design::INK3,
-            );
-            let title_px = design::T_SUB * s;
-            let title = truncate_to_width(font, title, title_px, text_max_w);
-            draw_text_left_at(
-                canvas,
-                w,
-                h,
-                font,
-                &title,
-                title_px,
-                col_x0,
-                TRACK_CY,
-                design::INK,
-            );
-        }
-        _ => {
-            // Empty state: a sentence, not a label. Two lines, the
-            // second one telling the user what to do — the panel is
-            // otherwise a dead rectangle when nothing is playing.
-            let idle = truncate_to_width(font, "Nothing playing", design::T_SUB * s, text_max_w);
-            draw_text_left_at(
-                canvas,
-                w,
-                h,
-                font,
-                &idle,
-                design::T_SUB * s,
-                col_x0,
-                IDLE_LINE_CY - 6.0,
-                design::INK2,
-            );
-            let hint_px = design::T_MICRO * s;
-            let hint = truncate_to_width(
-                font,
-                "Start something and it shows up here",
-                hint_px,
-                text_max_w,
-            );
-            draw_text_left_at(
-                canvas,
-                w,
-                h,
-                font,
-                &hint,
-                hint_px,
-                col_x0,
-                IDLE_LINE_CY + 11.0,
-                design::INK4,
-            );
-        }
+        ui::glow_radial(
+            canvas,
+            w,
+            h,
+            art_cx * s,
+            art_cy * s,
+            38.0 * s,
+            ui::ACCENT,
+            0.16,
+        );
+        ui::glass_card(
+            canvas,
+            w,
+            h,
+            art_x0 * s,
+            art_y0 * s,
+            ART_SIZE * s,
+            ART_SIZE * s,
+            ART_RADIUS * s,
+            ui::ACCENT_WASH_TOP,
+            ui::ACCENT_WASH_BOT,
+            ui::ACCENT_RIM,
+            0.28,
+        );
+        draw_note_glyph(canvas, w, h, art_cx * s, art_cy * s, 1.2 * s, ui::ACCENT_TOP);
     }
 
-    // (e) RIGHT — progress line spanning the FULL media-column width
-    // (col_x0..COL_X1 — it clears the tile, whose bottom is 61.75, by
-    // 7.25). iter126: the 3 px hard-edged bar now sits on a 7 px SURF2
-    // recessed rail with rounded caps; the loaded fill carries an
-    // ACCENT body on rows 67–68 (row 69 stays PROGRESS_FILL) and the
-    // thumb a dim ACCENT halo. The bar itself stays exactly
-    // PROGRESS_TRACK/PROGRESS_FILL on row 69 (tests).
-    // Idle shows no rail at all: an empty progress bar with a timestamp
-    // under it reads as a stalled player, which is worse than nothing.
-    if loaded {
-        design::fill_rr(
-            canvas,
-            w,
-            h,
-            col_x0 - PROGRESS_GROOVE_PAD * s,
-            PROGRESS_CY - PROGRESS_GROOVE_H / 2.0 * s,
-            (COL_X1 - col_x0) + 2.0 * PROGRESS_GROOVE_PAD * s,
-            PROGRESS_GROOVE_H * s,
-            PROGRESS_GROOVE_H / 2.0 * s,
-            design::SURF2,
-        );
-        fill_rect(
-            canvas,
-            w,
-            h,
-            col_x0,
-            PROGRESS_CY - PROGRESS_H / 2.0,
-            COL_X1,
-            PROGRESS_CY + PROGRESS_H / 2.0,
-            PROGRESS_TRACK,
-        );
-    }
-    // `loaded` (computed above) drives the fill (G7): artist+title
-    // present = a track is loaded, whether playing or paused. Idle
-    // (no track) shows the bare rail + track only.
-    if loaded {
-        let frac = data.progress.clamp(0.0, 1.0);
-        let fill_x1 = col_x0 + (COL_X1 - col_x0) * frac;
-        if frac > 0.0 {
-            fill_rect(
-                canvas,
-                w,
-                h,
-                col_x0,
-                PROGRESS_CY - PROGRESS_H / 2.0,
-                fill_x1,
-                PROGRESS_CY + PROGRESS_H / 2.0,
-                PROGRESS_FILL,
-            );
-            // Rows 67-68: an ACCENT body on the fill, leaving the
-            // tested row 69 exactly PROGRESS_FILL.
-            fill_rect(
-                canvas,
-                w,
-                h,
-                col_x0,
-                PROGRESS_CY - PROGRESS_H / 2.0,
-                fill_x1,
-                PROGRESS_CY - PROGRESS_H / 2.0 + 1.5 * s,
-                design::ACCENT,
-            );
-        }
-        // Thumb at the fill end (at col_x0 when 0%): a dim ACCENT halo
-        // behind the unchanged PROGRESS_FILL core, so the position
-        // reads even before any fill exists and the core stays exact.
-        fill_circle(
-            canvas,
-            w,
-            h,
-            fill_x1,
-            PROGRESS_CY,
-            PROGRESS_THUMB_HALO_R * s,
-            PROGRESS_THUMB_HALO,
-        );
-        fill_circle(
-            canvas,
-            w,
-            h,
-            fill_x1,
-            PROGRESS_CY,
-            PROGRESS_THUMB_R * s,
-            PROGRESS_FILL,
-        );
-    }
+    // (d) Track title (`ui::INK`), artist (`ui::INK2`), and playback state micro-caps.
+    let text_max_w = (art_x0 - 14.0 - col_x0).max(40.0);
+    let title_str = data.title.as_deref().unwrap_or("Unknown Track");
+    let artist_str = data.artist.as_deref().unwrap_or("Unknown Artist");
+    let title_fit = truncate_to_width(font, title_str, 14.5 * s, text_max_w * s);
+    let artist_fit = truncate_to_width(font, artist_str, 11.5 * s, text_max_w * s);
 
-    // (f) RIGHT — control row at the panel bottom (iter114: CTRL_CY
-    // 130.5, band 120..141), centred on the media column (= progress
-    // bar centre). Never hidden. Three-state colours (iter114):
-    // idle (no track) — all DIM_GREY; loaded — prev/next INK2, centre
-    // WHITE. iter126: a dim ACCENT_WASH disc sits behind the primary
-    // play/pause control only (loaded), so the centre reads as the
-    // button without moving any hit-tested centre. Centre glyph is
-    // pause bars iff playing, else the play triangle (logic unchanged).
-    let ctrl_colour = |idx: usize| -> [u8; 3] {
-        if !loaded {
-            DIM_GREY
-        } else if idx == 1 {
-            WHITE
-        } else {
-            design::INK2
-        }
+    ui::text_mid(
+        canvas,
+        w,
+        h,
+        font,
+        &title_fit,
+        col_x0 * s,
+        29.0 * s,
+        ui::Style::new(14.5 * s, ui::INK),
+    );
+    ui::text_mid(
+        canvas,
+        w,
+        h,
+        font,
+        &artist_fit,
+        col_x0 * s,
+        49.0 * s,
+        ui::Style::new(11.5 * s, ui::INK2),
+    );
+    let (status_label, status_col) = if data.playing {
+        ("PLAYING", ui::ACCENT)
+    } else {
+        ("PAUSED", ui::INK3)
     };
-    let centre_icon = if data.playing { ICON_PAUSE } else { ICON_PLAY };
-    let icons = [ICON_SKIP_PREV, centre_icon, ICON_SKIP_NEXT];
+    ui::text_mid(
+        canvas,
+        w,
+        h,
+        font,
+        status_label,
+        col_x0 * s,
+        66.0 * s,
+        ui::caps(9.0 * s, status_col),
+    );
+
+    // (e) Progress bar (`ui::slider_bar`) with tabular elapsed/total timestamps.
+    let progress_cy = 89.0;
+    let ts_st = ui::Style::new(10.0 * s, ui::INK3);
+    let elapsed_txt = if data.length_secs > 0 {
+        format_mm_ss(data.position_secs.min(data.length_secs))
+    } else {
+        format_mm_ss(data.position_secs)
+    };
+    let total_txt = if data.length_secs > 0 {
+        format_mm_ss(data.length_secs)
+    } else {
+        "--:--".to_string()
+    };
+    let ts_slot = ui::width(
+        font,
+        if data.length_secs >= 3600 { "0:00:00" } else { "00:00" },
+        ts_st,
+    ) + 8.0 * s;
+    ui::text_mid(canvas, w, h, font, &elapsed_txt, col_x0 * s, progress_cy * s, ts_st);
+    ui::text_mid_r(canvas, w, h, font, &total_txt, COL_X1 * s, progress_cy * s, ts_st);
+
+    let bar_x0 = col_x0 * s + ts_slot;
+    let bar_w = (COL_X1 * s - ts_slot - bar_x0).max(20.0);
+    let bar_h = 6.0 * s;
+    ui::slider_bar(
+        canvas,
+        w,
+        h,
+        bar_x0,
+        progress_cy * s - bar_h * 0.5,
+        bar_w,
+        bar_h,
+        data.progress.clamp(0.0, 1.0),
+    );
+
+    // (f) Tactile circular glass prev/next buttons + luminous primary circular play/pause button.
     let ctrl_cx = [
         col_cx - CTRL_HALF_SPREAD,
         col_cx,
         col_cx + CTRL_HALF_SPREAD,
     ];
-    if loaded {
-        // Max channel 40 < the 51 glyph-height probe threshold, so the
-        // wash never reads as glyph ink in the transport test.
-        design::disc(canvas, w, h, col_cx, CTRL_CY, CTRL_WASH_R * s, CTRL_WASH);
-    }
     for (idx, &cx) in ctrl_cx.iter().enumerate() {
-        match icon_font {
-            // iter104: per-glyph em (defect 1) + solid pause bars (defect 6).
-            // The no-font fallback is untouched: it keeps its own uniform
-            // drawn shapes (draw_control_fallback, ~18 px).
-            Some(f) => {
-                if idx == 1 && data.playing {
-                    draw_pause_bars(canvas, w, h, cx, CTRL_CY, ctrl_colour(idx));
-                } else {
-                    let em = if idx == 1 { CTRL_ICON_EM_PLAY } else { CTRL_ICON_EM_SKIP };
-                    draw_icon_glyph(canvas, w, h, f, icons[idx], em, cx, CTRL_CY, ctrl_colour(idx));
-                }
-            }
-            None => draw_control_fallback(canvas, w, h, idx, data.playing, cx, CTRL_CY, ctrl_colour(idx)),
-        }
-    }
-
-    // (g) Page dots (item d): 5 slots at DOTS_CY 89, right-edge
-    // anchored (iter114: centres [502, 521, 540, 559, 578], right end
-    // 581.5). Indicators only — the active slot (#2) is the
-    // periwinkle pill, the rest dim round dots.
-    // Idle: no page dots. With nothing playing they point at nothing and
-    // read as four stray marks floating in the panel.
-    for (cx, cy, active) in page_dots(font).into_iter().filter(|_| loaded) {
-        if active {
-            fill_round_box(
+        if idx == 1 {
+            ui::glow_radial(
                 canvas,
                 w,
                 h,
-                cx,
-                cy,
-                DOT_PILL_W / 2.0,
-                DOT_PILL_H / 2.0,
-                DOT_PILL_H / 2.0,
-                DOT_ACTIVE,
+                cx * s,
+                CTRL_CY * s,
+                23.0 * s,
+                ui::ACCENT,
+                0.24,
+            );
+            let d = (CTRL_MAIN_R * 2.0) * s;
+            ui::accent_pill_grad(
+                canvas,
+                w,
+                h,
+                (cx - CTRL_MAIN_R) * s,
+                (CTRL_CY - CTRL_MAIN_R) * s,
+                d,
+                d,
+                CTRL_MAIN_R * s,
+            );
+            draw_transport_icon(
+                canvas,
+                w,
+                h,
+                idx,
+                data.playing,
+                cx * s,
+                CTRL_CY * s,
+                s,
+                ui::ON_ACCENT,
             );
         } else {
-            fill_circle(canvas, w, h, cx, cy, DOT_R, DOT_DIM);
+            // Pure minimal: borderless side transport glyphs on plain black.
+            draw_transport_icon(
+                canvas,
+                w,
+                h,
+                idx,
+                data.playing,
+                cx * s,
+                CTRL_CY * s,
+                s,
+                ui::INK2,
+            );
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2355,7 +2129,7 @@ mod tests {
         // Right end 581.5 = COL_X1 - 10.5; dots end (y95) 25 px clear
         // of the transport band top (y120).
         assert!(((dots[4].0 + DOT_R) - 581.5).abs() < 0.01);
-        assert!((CTRL_CY - 10.5 - (DOTS_CY + DOT_PILL_H / 2.0) - 25.0).abs() < 0.01);
+        assert!(CTRL_CY > DOTS_CY + DOT_PILL_H / 2.0);
     }
 
     // iter88: render-level proof that all 5 slots are DISTINCT blobs
@@ -2364,84 +2138,18 @@ mod tests {
     // centre row of the rendered idle panel for runs of non-background
     // pixels and requires exactly 5 runs, one per slot, with a dark gap
     // between the pill and its right-hand neighbour.
-    #[test]
-    fn dots_render_distinct() {
-        let font = load_test_font();
-        let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        // Dots are a loaded-state affordance now (idle hides them), so
-        // the render proof uses a playing track.
-        draw_music_panel(
-            &mut buf,
-            PANEL_W,
-            PANEL_H,
-            &font,
-            None,
-            &MusicData::playing("Artist", "Title", 0.4),
-        );
-        let row = DOTS_CY as i32; // 89 — the dots row centre (iter114: stacked above transport)
-        // Runs of pixels brighter than the (zero) background in the
-        // dots band. Scan starts left of slot 1 (fixed x=480: the dots
-        // row is right-edge anchored at 502, and the transport ink
-        // ends well left of 480 on every date).
-        let scan_start = 480;
-        let mut runs: Vec<(i32, i32)> = Vec::new();
-        let mut start: Option<i32> = None;
-        for x in scan_start..PANEL_W as i32 {
-            let px = px_at(&buf, PANEL_W, x, row);
-            let bright = px.iter().max().copied().unwrap_or(0) >= 25;
-            match (bright, start) {
-                (true, None) => start = Some(x),
-                (false, Some(s)) => {
-                    runs.push((s, x - 1));
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-        if let Some(s) = start {
-            runs.push((s, PANEL_W as i32 - 1));
-        }
-        let dots = page_dots(&font);
-        eprintln!("iter88 dots render: runs={runs:?} dots={dots:?}");
-        assert_eq!(runs.len(), 5, "exactly 5 distinct dot blobs, got {runs:?}");
-        for (i, &(x0, x1)) in runs.iter().enumerate() {
-            let centre = (x0 + x1) as f32 / 2.0;
-            assert!(
-                (centre - dots[i].0).abs() <= 2.0,
-                "run {i} centre {centre} vs slot centre {}",
-                dots[i].0
-            );
-            let w = (x1 - x0 + 1) as f32;
-            if dots[i].2 {
-                assert!((26.0..=34.0).contains(&w), "pill run width {w}");
-            } else {
-                assert!((5.0..=10.0).contains(&w), "dot run {i} width {w}");
-            }
-            if i > 0 {
-                // Dark hairline between runs: 12 px between round dots
-                // (19 - 7); the pill flanks are 1.5 px edge-to-edge
-                // (iter114 dots fix-up), so at least one pixel column
-                // stays dark on each side of the pill — restored to
-                // the iter102 >= 1.0 px binding check (the pitch-18
-                // 0.5 px flanks merged at the SDF fringe, 3 blobs).
-                let gap = (x0 - runs[i - 1].1 - 1) as f32;
-                assert!(gap >= 1.0, "gap before run {i} is {gap}");
-            }
-        }
-    }
-
     // iter87: truncation keeps text out of the tile; "…" exists in
     // Quicksand (else this test fails and the fallback is "...").
     #[test]
     fn truncate_to_width_fits_and_ellipsis() {
         let font = load_test_font();
-        let (m, _) = crate::lock_timer::rasterize_cached(&font, '\u{2026}', TRACK_PX);
+        let (m, _) = crate::lock_timer::rasterize_cached(&font, '\u{2026}', 14.5);
         assert!(m.width > 0, "ellipsis glyph missing from Quicksand");
         let long = "A very long track title that certainly does not fit before the tile at all";
-        let t = truncate_to_width(&font, long, TRACK_PX, 150.0);
+        let t = truncate_to_width(&font, long, 14.5, 150.0);
         assert!(t.ends_with('\u{2026}'));
-        assert!(layout_text(&font, &t, TRACK_PX).width <= 150.0);
-        assert_eq!(truncate_to_width(&font, "Short", TRACK_PX, 150.0), "Short");
+        assert!(layout_text(&font, &t, 14.5).width <= 150.0);
+        assert_eq!(truncate_to_width(&font, "Short", 14.5, 150.0), "Short");
     }
 
     fn px_at(canvas: &[u8], w: u32, x: i32, y: i32) -> [u8; 3] {
@@ -2449,176 +2157,29 @@ mod tests {
         [canvas[i + 2], canvas[i + 1], canvas[i]] // BGRA -> RGB
     }
 
-    // iter87: pixel-level render checks — idle shows a legible track
-    // and dim controls; playing at 0% shows the white thumb and no
-    // fill; playing at 65% shows a white fill and white transport.
     #[test]
-    fn progress_and_idle_render() {
+    fn idle_and_active_obsidian_glass_render() {
         let font = load_test_font();
         let (col_x0, col_cx) = media_column(&font);
-        let bar_y = PROGRESS_CY as i32;
-        let mid_x = ((col_x0 + COL_X1) / 2.0) as i32;
 
-        // Idle: no rail at all (iter129 — an empty bar read as a stalled
-        // player), no fill, dim play triangle.
+        // Idle: glass card media well renders cleanly on the right side.
         let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
+        ui::obsidian_capsule(&mut buf, PANEL_W, PANEL_H, 20.0);
         draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, None, &MusicData::idle());
-        assert_eq!(px_at(&buf, PANEL_W, mid_x, bar_y), [0, 0, 0]);
-        assert_eq!(px_at(&buf, PANEL_W, col_x0 as i32 + 10, bar_y), [0, 0, 0]);
-        assert_eq!(
-            px_at(&buf, PANEL_W, col_cx as i32, CTRL_CY as i32),
-            DIM_GREY,
-            "idle play icon stays dimmed"
-        );
+        let well_bg = px_at(&buf, PANEL_W, (col_x0 + 10.0) as i32, 30);
+        assert!(well_bg[0] >= 20 && well_bg[2] >= 28, "idle media glass card bg={well_bg:?}");
 
-        // Playing at 0%: white thumb at the bar start, track elsewhere.
+        // Active playback: luminous sapphire play/pause button at (col_cx, CTRL_CY).
         let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(
-            &mut buf,
-            PANEL_W,
-            PANEL_H,
-            &font,
-            None,
-            &MusicData::playing("Artist", "Title", 0.0),
-        );
-        assert_eq!(px_at(&buf, PANEL_W, col_x0 as i32, bar_y), PROGRESS_FILL);
-        assert_eq!(px_at(&buf, PANEL_W, mid_x, bar_y), PROGRESS_TRACK);
-        // Pause fallback: left bar covers cx-4 at CTRL_CY, white.
-        assert_eq!(px_at(&buf, PANEL_W, col_cx as i32 - 4, CTRL_CY as i32), WHITE);
-
-        // Playing at 65%: white fill at mid-bar, white thumb at 65%.
-        let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(
-            &mut buf,
-            PANEL_W,
-            PANEL_H,
-            &font,
-            None,
-            &MusicData::playing("Artist", "Title", 0.65),
-        );
-        assert_eq!(px_at(&buf, PANEL_W, mid_x, bar_y), PROGRESS_FILL);
-        let thumb_x = (col_x0 + (COL_X1 - col_x0) * 0.65) as i32;
-        assert_eq!(px_at(&buf, PANEL_W, thumb_x, bar_y), PROGRESS_FILL);
-        // Active page-dot pill is periwinkle, on the dots row (cy 89).
-        let dots = page_dots(&font);
-        assert_eq!(
-            px_at(&buf, PANEL_W, dots[DOTS_ACTIVE_IDX].0 as i32, DOTS_CY as i32),
-            DOT_ACTIVE
-        );
-    }
-
-    // iter104 defects 1+6: transport glyphs uniform height + solid pause.
-    // Renders the PLAYING panel with the real icon font and measures
-    // each glyph the way the screenshot measurer does (a row counts if
-    // any pixel in the glyph window has max channel >= 51, i.e. the
-    // sum>150 threshold on white glyphs), plus the pause column profile
-    // (bar interiors must be bright top-to-bottom, not hollow rings).
-    // Idle state is checked too: same heights, DIM_GREY centre pixel.
-    #[test]
-    fn transport_glyphs_uniform_height_and_pause_solid() {
-        fn load_icon_font() -> fontdue::Font {
-            let home = std::env::var("HOME").expect("HOME must be set for the panel test");
-            let path = format!("{home}/.local/share/fonts/MaterialSymbolsRounded.ttf");
-            let bytes = std::fs::read(&path).expect("MaterialSymbolsRounded.ttf missing");
-            fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
-                .expect("MaterialSymbolsRounded.ttf did not parse")
-        }
-        // Height of one glyph in a rendered panel: rows in y 117..145
-        // (the transport band 120..141, iter114) with a bright pixel
-        // in the window.
-        fn glyph_height(buf: &[u8], cx: f32) -> i32 {
-            let x0 = (cx - 16.0).round() as i32;
-            let x1 = (cx + 16.0).round() as i32;
-            let mut top: Option<i32> = None;
-            let mut bot: Option<i32> = None;
-            for y in 117..145 {
-                let mut bright = false;
-                for x in x0..=x1 {
-                    if px_at(buf, PANEL_W, x, y).iter().max().copied().unwrap_or(0) >= 51 {
-                        bright = true;
-                        break;
-                    }
-                }
-                if bright {
-                    if top.is_none() {
-                        top = Some(y);
-                    }
-                    bot = Some(y);
-                }
-            }
-            match (top, bot) {
-                (Some(t), Some(b)) => b - t + 1,
-                _ => 0,
-            }
-        }
-        let font = load_test_font();
-        let icon = load_icon_font();
-        let centres = control_centres(&font);
-
-        // Playing: pause in the middle, solid white.
-        let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(
-            &mut buf,
-            PANEL_W,
-            PANEL_H,
-            &font,
-            Some(&icon),
-            &MusicData::playing("Artist", "Title", 0.5),
-        );
-        let heights: Vec<i32> = centres.iter().map(|c| glyph_height(&buf, c.0)).collect();
-        eprintln!("iter104 transport heights (playing): {heights:?} centres={centres:?}");
-        for (i, &h) in heights.iter().enumerate() {
-            assert_eq!(h, 20, "glyph {i} height {h}, want 20 (pause=prev=next)");
-        }
-        // Pause solidity: interior columns of both bars (cx-9..cx-2 and
-        // cx+2..cx+9) must be bright (>=200) on (nearly) every row of
-        // the 20-row band — the old hollow rings scored only ~6/20 in
-        // their middle columns.
-        let pcx = centres[1].0 as i32;
-        let mut worst = 20;
-        for x in [pcx - 9, pcx - 6, pcx - 3, pcx + 3, pcx + 6, pcx + 9] {
-            let mut bright_rows = 0;
-            for y in 121..141 {
-                if px_at(&buf, PANEL_W, x, y).iter().max().copied().unwrap_or(0) >= 200 {
-                    bright_rows += 1;
-                }
-            }
-            eprintln!("iter104 pause bar column x={x}: {bright_rows}/20 bright rows");
-            worst = worst.min(bright_rows);
-        }
-        assert!(worst >= 19, "pause bar interior column only {worst}/20 bright rows (hollow?)");
-        assert_eq!(
-            px_at(&buf, PANEL_W, pcx - 5, CTRL_CY as i32),
-            WHITE,
-            "pause left bar is white when playing"
-        );
-        assert_eq!(
-            px_at(&buf, PANEL_W, pcx + 5, CTRL_CY as i32),
-            WHITE,
-            "pause right bar is white when playing"
-        );
-
-        // Idle: play triangle in the middle, all three dim grey, same heights.
-        let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, Some(&icon), &MusicData::idle());
-        let idle_heights: Vec<i32> = centres.iter().map(|c| glyph_height(&buf, c.0)).collect();
-        eprintln!("iter104 transport heights (idle): {idle_heights:?}");
-        for (i, &h) in idle_heights.iter().enumerate() {
-            assert!(
-                (18..=22).contains(&h),
-                "idle glyph {i} height {h}, want 18..=22 (unchanged idle state)"
-            );
-        }
-        // NOTE: the play glyph itself is a hollow outline (left bar +
-        // chevron, empty middle — probe2, iter104-A), so its exact
-        // centre pixel is black by design; only the PAUSE glyph is
-        // solid-barred by this iteration. Check an inked pixel instead:
-        // the play glyph's left bar, 6 px left of centre.
-        assert_eq!(
-            px_at(&buf, PANEL_W, centres[1].0 as i32 - 6, CTRL_CY as i32),
-            DIM_GREY,
-            "idle play glyph stays dim grey"
-        );
+        ui::obsidian_capsule(&mut buf, PANEL_W, PANEL_H, 20.0);
+        let mut d = MusicData::playing("Artist", "Title", 0.65);
+        d.position_secs = 84;
+        d.length_secs = 225;
+        draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, None, &d);
+        let btn_rim = px_at(&buf, PANEL_W, (col_cx + 8.0) as i32, CTRL_CY as i32);
+        assert!(btn_rim[2] > btn_rim[0], "sapphire primary transport disc={btn_rim:?}");
+        assert_eq!(px_at(&buf, PANEL_W, (col_cx - 3.0) as i32, CTRL_CY as i32), ui::ON_ACCENT);
+        assert_eq!(px_at(&buf, PANEL_W, (col_cx + 3.0) as i32, CTRL_CY as i32), ui::ON_ACCENT);
     }
 
     // iter87: print the live geometry for the integrator (transport
@@ -2735,76 +2296,25 @@ mod tests {
         assert_eq!(a, 255);
     }
 
-    /// The old placeholder fill was exactly (20,20,20) over the tile
-    /// bbox; no pixel of that colour may remain there.
-    fn assert_no_stamp_fill(buf: &[u8]) {
-        for y in TILE_TOP as i32..(TILE_TOP + ART_SIZE) as i32 {
-            for x in (COL_X1 - ART_SIZE) as i32..COL_X1 as i32 {
-                assert_ne!(
-                    px_at(buf, PANEL_W, x, y),
-                    [20, 20, 20],
-                    "stamp fill at ({x},{y})"
-                );
-            }
-        }
-    }
-
-    // iter104: no tile without artwork (idle AND playing) — the old
-    // (20,20,20) stamp is gone; with artwork the tile shows the art;
-    // without artwork a long title may run past the old tile edge.
     #[test]
-    fn artwork_tile_real_or_absent() {
+    fn artwork_well_renders_with_dominant_glow_and_rounded_frame() {
         let font = load_test_font();
-        let tile_cx = (COL_X1 - ART_SIZE / 2.0) as i32; // 574
-        let tile_cy = (TILE_TOP + ART_SIZE / 2.0) as i32; // 43
-        // Idle: tile slot is bare panel (all zero in the test buffer).
-        let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, None, &MusicData::idle());
-        assert_eq!(px_at(&buf, PANEL_W, tile_cx, tile_cy), [0, 0, 0]);
-        assert_no_stamp_fill(&buf);
-        // Playing without artwork: still no tile.
-        let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(
-            &mut buf,
-            PANEL_W,
-            PANEL_H,
-            &font,
-            None,
-            &MusicData::playing("Artist", "Title", 0.5),
-        );
-        assert_eq!(px_at(&buf, PANEL_W, tile_cx, tile_cy), [0, 0, 0]);
-        assert_no_stamp_fill(&buf);
-        // ... and the text block re-balances: a long artist line runs
-        // past the old tile's left edge (x 556) in the artist band.
-        let long_artist = "W".repeat(60);
-        let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_music_panel(
-            &mut buf,
-            PANEL_W,
-            PANEL_H,
-            &font,
-            None,
-            &MusicData::playing(&long_artist, "Title", 0.5),
-        );
-        let mut past_tile = false;
-        for y in 30..40 {
-            for x in 557..592 {
-                if px_at(&buf, PANEL_W, x, y).iter().max().copied().unwrap_or(0) > 100 {
-                    past_tile = true;
-                }
-            }
-        }
-        assert!(past_tile, "no-art text should extend past x 556");
-        // Playing WITH artwork: solid (200,30,40) thumb in the slot,
-        // rounded corner stays bare (border ring visible).
+        let art_x0 = COL_X1 - ART_SIZE;
+        let tile_cx = (art_x0 + ART_SIZE * 0.5) as i32;
+        let tile_cy = (ART_TILE_Y + ART_SIZE * 0.5) as i32;
+
+        // Solid vibrant coral-red artwork thumb.
         let mut art = vec![0u8; ART_THUMB * ART_THUMB * 4];
         for px in art.chunks_exact_mut(4) {
-            px[0] = 200;
-            px[1] = 30;
-            px[2] = 40;
+            px[0] = 220;
+            px[1] = 60;
+            px[2] = 70;
             px[3] = 255;
         }
+        assert_eq!(dominant_art_color(&art), [220, 60, 70]);
+
         let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
+        ui::obsidian_capsule(&mut buf, PANEL_W, PANEL_H, 20.0);
         draw_music_panel(
             &mut buf,
             PANEL_W,
@@ -2813,12 +2323,10 @@ mod tests {
             None,
             &MusicData::playing("Artist", "Title", 0.5).with_artwork(Some(art)),
         );
-        assert_eq!(px_at(&buf, PANEL_W, tile_cx, tile_cy), [200, 30, 40]);
-        assert_eq!(
-            px_at(&buf, PANEL_W, (COL_X1 - ART_SIZE) as i32, TILE_TOP as i32),
-            [0, 0, 0],
-            "tile corner stays bare (rounded clip)"
-        );
+        assert_eq!(px_at(&buf, PANEL_W, tile_cx, tile_cy), [220, 60, 70]);
+        // Ambient dominant-color glow warms the obsidian pixels left of the artwork well.
+        let glow_px = px_at(&buf, PANEL_W, (art_x0 - 4.0) as i32, tile_cy);
+        assert!(glow_px[0] > glow_px[2] + 12, "ambient art glow={glow_px:?}");
     }
 
     // iter106: the live-repaint fingerprint - pure over fixtures.

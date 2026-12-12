@@ -1,21 +1,14 @@
-//! Configuration: reads GROQ_API_KEY (required), GROQ_BASE_URL (optional).
-//! `load()` returns `Config` directly (not a Result): a missing/blank/whitespace
-//! API key prints one error line and exits(1), per spec.
-
 pub struct Config {
-    pub groq_api_key: String,
-    /// Full transcription endpoint, e.g. "https://api.groq.com/openai/v1/audio/transcriptions".
+    pub api_key: String,
     pub endpoint: String,
 }
 
-/// env var wins; else key file (one line, whitespace trimmed). The file was
-/// written by request_secret with 0600 perms so the key never shows in ps/history.
 fn read_key() -> Option<String> {
-    let k = std::env::var("GROQ_API_KEY")
+    let key = std::env::var("GEMINI_API_KEY")
         .ok()
-        .filter(|s| !s.trim().is_empty());
-    if let Some(k) = k {
-        return Some(k.trim().to_string());
+        .filter(|value| !value.trim().is_empty());
+    if let Some(key) = key {
+        return Some(key.trim().to_string());
     }
     let path = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -26,33 +19,33 @@ fn read_key() -> Option<String> {
             p.push(".config");
             p
         })
-        .join("static-dictation/api_key");
-    let k = std::fs::read_to_string(path).ok()?;
-    let k = k.trim();
-    if k.is_empty() {
+        .join("static-dictation/gemini_api_key");
+    let key = std::fs::read_to_string(path).ok()?;
+    let key = key.trim();
+    if key.is_empty() {
         None
     } else {
-        Some(k.to_string())
+        Some(key.to_string())
     }
 }
 
 fn compose_endpoint(base: &str) -> String {
     let mut base = base.trim_end_matches('/');
     if base.is_empty() {
-        base = "https://api.groq.com";
+        base = "https://generativelanguage.googleapis.com";
     }
-    format!("{}/openai/v1/audio/transcriptions", base)
+    format!("{base}/v1beta/interactions")
 }
 
 pub fn load() -> Config {
-    let groq_api_key = read_key().unwrap_or_else(|| {
-        eprintln!("GROQ_API_KEY not set and no key file at ~/.config/static-dictation/api_key — get one at console.groq.com");
+    let api_key = read_key().unwrap_or_else(|| {
+        eprintln!("GEMINI_API_KEY not set and no key file at ~/.config/static-dictation/gemini_api_key — get one at aistudio.google.com/api-keys");
         std::process::exit(1);
     });
-    // shortcut: intermediate binding differs from spec's `base_url` field name; main.rs only needs endpoint
-    let base = std::env::var("GROQ_BASE_URL").unwrap_or_else(|_| "https://api.groq.com".into());
+    let base = std::env::var("GEMINI_BASE_URL")
+        .unwrap_or_else(|_| "https://generativelanguage.googleapis.com".into());
     Config {
-        groq_api_key,
+        api_key,
         endpoint: compose_endpoint(&base),
     }
 }
@@ -61,25 +54,23 @@ pub fn load() -> Config {
 mod tests {
     use super::compose_endpoint;
 
-    // Tests below are serial (env set_var/remove_var) — fine for a single-threaded test run.
-
     #[test]
     fn default_no_trailing_slash() {
         assert_eq!(
-            compose_endpoint("https://api.groq.com"),
-            "https://api.groq.com/openai/v1/audio/transcriptions"
+            compose_endpoint("https://generativelanguage.googleapis.com"),
+            "https://generativelanguage.googleapis.com/v1beta/interactions"
         );
     }
 
     #[test]
     fn strips_trailing_slash() {
         assert_eq!(
-            compose_endpoint("https://api.groq.com/"),
-            "https://api.groq.com/openai/v1/audio/transcriptions"
+            compose_endpoint("https://generativelanguage.googleapis.com/"),
+            "https://generativelanguage.googleapis.com/v1beta/interactions"
         );
         assert_eq!(
             compose_endpoint("https://example.com///"),
-            "https://example.com/openai/v1/audio/transcriptions"
+            "https://example.com/v1beta/interactions"
         );
     }
 
@@ -87,7 +78,7 @@ mod tests {
     fn empty_means_default() {
         assert_eq!(
             compose_endpoint(""),
-            "https://api.groq.com/openai/v1/audio/transcriptions"
+            "https://generativelanguage.googleapis.com/v1beta/interactions"
         );
     }
 }
