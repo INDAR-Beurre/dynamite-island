@@ -1667,26 +1667,55 @@ fn set_tag_wake_tx(tx: std::os::unix::net::UnixStream) {
 }
 /// Poke the main loop: one byte; ignored on error (a byte already
 /// queued means the loop is already woken).
-/// Parse `is_fullscreen` from `mmsg get/watch focusing-client`.
+/// Parse the fullscreen-ish state from `mmsg get/watch focusing-client`.
 /// Pure parser so it can be unit-tested without a compositor.
+///
+/// MangoWM does not always set the toplevel fullscreen flags for an app
+/// that is visually fullscreen (T3 Code on F12 reports both flags false
+/// while covering nearly the whole monitor). Treat an explicit flag, or
+/// a window covering most of its monitor, as fullscreen so the island
+/// gets out of the way immediately.
 fn parse_fullscreen(json_line: &str) -> Option<bool> {
     let line = json_line.trim();
     if !line.starts_with('{') {
         return None;
     }
-    // MangoWM emits a JSON boolean. Avoid pulling serde_json into the
-    // island just for one flag.
-    for (pattern, value) in [
-        ("\"is_fullscreen\":true", true),
-        ("\"is_fullscreen\": true", true),
-        ("\"is_fullscreen\":false", false),
-        ("\"is_fullscreen\": false", false),
-    ] {
-        if line.contains(pattern) {
-            return Some(value);
+    let flag = |key: &str| -> Option<bool> {
+        for (pattern, value) in [
+            (format!("\"{}\":true", key), true),
+            (format!("\"{}\": true", key), true),
+            (format!("\"{}\":false", key), false),
+            (format!("\"{}\": false", key), false),
+        ] {
+            if line.contains(&pattern) {
+                return Some(value);
+            }
         }
+        None
+    };
+    if flag("is_fullscreen") == Some(true) || flag("is_fakefullscreen") == Some(true) {
+        return Some(true);
     }
-    None
+    let num = |key: &str| -> Option<f64> {
+        let compact = format!("\"{}\":", key);
+        let spaced = format!("\"{}\": ", key);
+        let pos = line
+            .find(&compact)
+            .map(|p| p + compact.len())
+            .or_else(|| line.find(&spaced).map(|p| p + spaced.len()))?;
+        let rest = &line[pos..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.' || c == 'e' || c == 'E' || c == '+'))
+            .unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    };
+    let (Some(w), Some(h)) = (num("width"), num("height")) else {
+        return None;
+    };
+    // The focused window in the reported fullscreen-like state is
+    // 1484x934 on a 1504x1002 monitor. A 92% / 90% threshold catches it
+    // and real fullscreen windows without hiding on normal tiling.
+    Some(w >= 1380.0 && h >= 900.0)
 }
 
 static FULLSCREEN_CACHE: std::sync::OnceLock<std::sync::RwLock<bool>> =
@@ -8394,7 +8423,10 @@ mod behavior_tests {
     #[test]
     fn fullscreen_json_detection() {
         assert_eq!(parse_fullscreen(r#"{"is_fullscreen":true,"x":1}"#), Some(true));
-        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false}"#), Some(false));
+        assert_eq!(parse_fullscreen(r#"{"is_fakefullscreen": true}"#), Some(true));
+        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false, "width":1484,"height":934}"#), Some(true));
+        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false, "width":900,"height":600}"#), Some(false));
+        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false}"#), None);
         assert_eq!(parse_fullscreen("not json"), None);
     }
 
