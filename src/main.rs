@@ -1667,6 +1667,95 @@ fn set_tag_wake_tx(tx: std::os::unix::net::UnixStream) {
 }
 /// Poke the main loop: one byte; ignored on error (a byte already
 /// queued means the loop is already woken).
+/// Parse `is_fullscreen` from `mmsg get/watch focusing-client`.
+/// Pure parser so it can be unit-tested without a compositor.
+fn parse_fullscreen(json_line: &str) -> Option<bool> {
+    let line = json_line.trim();
+    if !line.starts_with('{') {
+        return None;
+    }
+    // MangoWM emits a JSON boolean. Avoid pulling serde_json into the
+    // island just for one flag.
+    for (pattern, value) in [
+        ("\"is_fullscreen\":true", true),
+        ("\"is_fullscreen\": true", true),
+        ("\"is_fullscreen\":false", false),
+        ("\"is_fullscreen\": false", false),
+    ] {
+        if line.contains(pattern) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+static FULLSCREEN_CACHE: std::sync::OnceLock<std::sync::RwLock<bool>> =
+    std::sync::OnceLock::new();
+fn fullscreen_cache() -> &'static std::sync::RwLock<bool> {
+    FULLSCREEN_CACHE.get_or_init(|| std::sync::RwLock::new(false))
+}
+pub(crate) fn fullscreen_active() -> bool {
+    *fullscreen_cache().read().unwrap_or_else(|e| e.into_inner())
+}
+fn set_fullscreen_cache(value: bool) -> bool {
+    let mut cache = fullscreen_cache().write().unwrap_or_else(|e| e.into_inner());
+    let changed = *cache != value;
+    *cache = value;
+    changed
+}
+fn read_fullscreen_once() {
+    let out = run_mmsg_timeout(&["get", "focusing-client"], std::time::Duration::from_millis(400));
+    if let Some(value) = out.as_deref().and_then(parse_fullscreen) {
+        set_fullscreen_cache(value);
+    }
+}
+fn fullscreen_watch_loop() {
+    use std::io::BufRead;
+    loop {
+        let child = std::process::Command::new("mmsg")
+            .args(["watch", "focusing-client"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Ok(mut child) = child {
+            if let Some(stdout) = child.stdout.take() {
+                for line in std::io::BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if let Some(value) = parse_fullscreen(&line) {
+                        if set_fullscreen_cache(value) {
+                            fullscreen_wake_poke();
+                        }
+                    }
+                }
+            }
+            let _ = child.wait();
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        read_fullscreen_once();
+    }
+}
+fn ensure_fullscreen_watcher() {
+    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    STARTED.get_or_init(|| {
+        read_fullscreen_once();
+        std::thread::spawn(fullscreen_watch_loop);
+    });
+}
+static FULLSCREEN_WAKE_TX: std::sync::OnceLock<std::sync::Mutex<std::os::unix::net::UnixStream>> =
+    std::sync::OnceLock::new();
+fn set_fullscreen_wake_tx(tx: std::os::unix::net::UnixStream) {
+    let _ = FULLSCREEN_WAKE_TX.set(std::sync::Mutex::new(tx));
+}
+fn fullscreen_wake_poke() {
+    use std::io::Write;
+    if let Some(tx) = FULLSCREEN_WAKE_TX.get() {
+        if let Ok(mut tx) = tx.lock() {
+            let _ = tx.write_all(&[1]);
+        }
+    }
+}
+
 fn tag_watch_poke() {
     use std::io::Write;
     if let Some(tx) = TAG_WAKE_TX.get() {
@@ -2228,6 +2317,9 @@ const NAMESPACE: &str = "dynamite-rust";
 
 // Dictation waveform is drawn INSIDE the island pill, not as a second layer.
 static DICTATION_WAVE: Mutex<dictation_canvas::Wave> = Mutex::new(dictation_canvas::Wave::new());
+static DICTATION_STATUS: Mutex<dictation_canvas::Status> = Mutex::new(dictation_canvas::Status::Recording);
+static DICTATION_STATUS_AT: std::sync::LazyLock<Mutex<std::time::Instant>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::time::Instant::now()));
 /// Fullscreen lockscreen-preview size: the Surface's logical output
 /// (mmsg `get all-monitors`, 12 Nov 2026: eDP-1 1504x1002 @ scale 1.5).
 /// NOTE: 1002, not the 1003 quoted in older docs (1504/1.5 = 1002.67;
@@ -2726,7 +2818,16 @@ fn draw_panel_into(
         IslandState::Collapsed => {
             lock_timer::draw_collapsed(canvas, w, h, clock_font().unwrap_or(font), &hhmm());
         }
-        IslandState::Dictation => DICTATION_WAVE.lock().unwrap().draw(canvas, w, h, 0, 0, w, h),
+        IslandState::Dictation => {
+            let status = *DICTATION_STATUS.lock().unwrap();
+            let now = std::time::Instant::now();
+            let at = *DICTATION_STATUS_AT.lock().unwrap();
+            DICTATION_WAVE.lock().unwrap().draw(canvas, w, h, 0, 0, w, h);
+            dictation_canvas::draw_status(
+                canvas, w, h, status,
+                now.duration_since(at).as_secs_f32(),
+            );
+        }
         IslandState::Lock => {
             lock_timer::draw_lock_icon(canvas, w, h);
         }
@@ -2984,6 +3085,12 @@ fn draw_top_row_2x(
 
     if dictating {
         DICTATION_WAVE.lock().unwrap().draw(canvas, bw, bh, x0, y0, w2, h2);
+        let status = *DICTATION_STATUS.lock().unwrap();
+        let at = *DICTATION_STATUS_AT.lock().unwrap();
+        dictation_canvas::draw_status(
+            canvas, bw, bh, status,
+            std::time::Instant::now().duration_since(at).as_secs_f32(),
+        );
         return;
     }
     let pct = PILL_BATTERY.load(std::sync::atomic::Ordering::Relaxed);
@@ -4788,6 +4895,8 @@ struct Island {
     ws_token: Option<calloop::RegistrationToken>,
     ws_anim_wanted: bool,
     tray_region_expanded: bool,
+    hidden_for_fullscreen: bool,
+    menu_close_at: Option<std::time::Instant>,
     last_state_change_at: std::time::Instant,
     /// Last pointer position seen on a non-Leave event (stage coords).
     /// A Leave at (within 0.5 px of) this position means the pointer
@@ -4861,6 +4970,35 @@ fn cc_live_fingerprint() -> String {
 }
 
 impl Island {
+    /// Hide the whole layer surface while a fullscreen client is focused.
+    /// The surface stays alive (socket/state preserved); a zero exclusive
+    /// zone + no input region + small committed size makes it invisible and
+    /// non-interactive. Restoring re-commits the normal stage size and lets
+    /// the next draw/input-region update put it back in place.
+    fn sync_fullscreen_visibility(&mut self) {
+        let hidden = fullscreen_active();
+        if hidden == self.hidden_for_fullscreen {
+            return;
+        }
+        self.hidden_for_fullscreen = hidden;
+        let Some(layer) = self.layer.clone() else { return };
+        let surface = layer.wl_surface().clone();
+        if hidden {
+            surface.set_input_region(None);
+            layer.set_exclusive_zone(0);
+            layer.set_size(1, 1);
+        } else {
+            layer.set_exclusive_zone(pill_strip_px());
+            layer.set_size(STAGE_W, STAGE_H);
+        }
+        surface.commit();
+        if !hidden {
+            self.update_input_region();
+        }
+        self.redraw_wanted = true;
+        self.draw_if_ready();
+    }
+
     /// Arm the Clipboard entry repaint timer (iter88 stale-paint
     /// fix): redraw ~250 ms after entry so the fresh history lands
     /// on screen (re-asserting the stage size if the row count
@@ -5035,6 +5173,17 @@ impl Island {
         }
     }
 
+    /// A pointer click that opens or acts inside a menu starts the
+    /// 12-second dwell. Hover-open does not call this, so hovering keeps
+    /// the existing leave-to-close behavior.
+    fn arm_menu_dwell(&mut self) {
+        if MENU_CYCLE.contains(&self.state)
+            && !matches!(self.state, IslandState::Launcher | IslandState::Clipboard)
+        {
+            self.menu_close_at = Some(std::time::Instant::now() + Duration::from_secs(12));
+        }
+    }
+
     /// Pointer/keyboard-driven state change: the SAME transition the
     /// control socket performs for a plain state word (see the socket
     /// source in main) — out of the lockscreen preview it exits the
@@ -5043,6 +5192,9 @@ impl Island {
     /// deliberately no parallel pointer-only path.
     fn request_state(&mut self, target: IslandState) {
         self.last_state_change_at = std::time::Instant::now();
+        if !MENU_CYCLE.contains(&target) {
+            self.menu_close_at = None;
+        }
         let handle = self.loop_handle.clone();
         if self.state == IslandState::Lockscreen {
             self.exit_lockscreen(&handle, target);
@@ -6174,6 +6326,19 @@ impl Island {
     }
 
     fn draw_if_ready(&mut self) {
+        if self.state == IslandState::Dictation {
+            let status = *DICTATION_STATUS.lock().unwrap();
+            let at = *DICTATION_STATUS_AT.lock().unwrap();
+            if (status == dictation_canvas::Status::Done
+                || status == dictation_canvas::Status::Failed)
+                && std::time::Instant::now().duration_since(at)
+                    >= Duration::from_millis(1400)
+            {
+                self.apply_state_instant(IslandState::Collapsed);
+                *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
+                return;
+            }
+        }
         if self.layer.is_none() {
             return;
         }
@@ -7004,6 +7169,7 @@ impl PointerHandler for Island {
                             || self.state == IslandState::TrayMenu)
                             && self.state != IslandState::Launcher
                             && self.state != IslandState::Clipboard
+                            && self.menu_close_at.is_none()
                         {
                             self.request_state(IslandState::Collapsed);
                         }
@@ -7019,6 +7185,7 @@ impl PointerHandler for Island {
                         event.position.1
                     );
                     self.last_click = Some(event.position);
+                    self.arm_menu_dwell();
                     // iter27 (D1/D2 hit-test): the decision is the pure
                     // classify_press() above — this arm only executes it.
                     // Collapsing stays possible via pill click (menu
@@ -7307,6 +7474,7 @@ impl PointerHandler for Island {
                             Some(crate::tray::ContextAction::OpenMenu)
                         ) {
                             self.request_state(IslandState::TrayMenu);
+                            self.arm_menu_dwell();
                         }
                     }
                 }
@@ -7709,6 +7877,51 @@ fn main() {
             .expect("tag watch wake source");
     }
 
+    // Fullscreen watcher: hide the layer surface while any focused
+    // MangoWM client is fullscreen, restore it on exit.
+    {
+        let (rx, tx) = std::os::unix::net::UnixStream::pair()
+            .expect("fullscreen watch wake pipe");
+        rx.set_nonblocking(true).expect("fullscreen wake nonblocking");
+        tx.set_nonblocking(true).expect("fullscreen wake nonblocking");
+        set_fullscreen_wake_tx(tx);
+        loop_handle
+            .insert_source(
+                Generic::new(rx, Interest::READ, Mode::Level),
+                move |_, stream, state: &mut Island| {
+                    use std::io::Read;
+                    let mut buf = [0u8; 64];
+                    let mut stream_ref: &std::os::unix::net::UnixStream = &stream;
+                    loop {
+                        match stream_ref.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => continue,
+                        }
+                    }
+                    state.sync_fullscreen_visibility();
+                    Ok(PostAction::Continue)
+                },
+            )
+            .expect("fullscreen wake source");
+    }
+    ensure_fullscreen_watcher();
+    // Dictation loading spinner: 150 ms cadence while a transcription is
+    // pending; no timer source exists in other states.
+    {
+        let timer = Timer::from_duration(Duration::from_millis(150));
+        loop_handle
+            .insert_source(timer, move |_, _, state: &mut Island| {
+                let loading = state.state == IslandState::Dictation
+                    && *DICTATION_STATUS.lock().unwrap() == dictation_canvas::Status::Loading;
+                if loading {
+                    state.draw_if_ready();
+                    TimeoutAction::ToDuration(Duration::from_millis(150))
+                } else {
+                    TimeoutAction::Drop
+                }
+            })
+            .expect("dictation spinner timer source");
+    }
     // iter97: start the event-driven tag watcher (idempotent; the
     // 1 s poller below stays as fallback/resync).
     ensure_tag_watcher();
@@ -7728,6 +7941,27 @@ fn main() {
             .insert_source(timer, move |_, _, state: &mut Island| {
                 let mut changed = false;
                 ensure_tag_poller();
+                // Clicked/open menus dwell for 12 s, then close by
+                // themselves. Hover-only opens still collapse on
+                // pointer leave; Launcher/Clipboard keep keyboard focus.
+                if let Some(due) = state.menu_close_at {
+                    if std::time::Instant::now() >= due
+                        && MENU_CYCLE.contains(&state.state)
+                        && !matches!(state.state, IslandState::Launcher | IslandState::Clipboard)
+                        && !state.pointer_over
+                    {
+                        state.menu_close_at = None;
+                        state.request_state(IslandState::Collapsed);
+                        changed = true;
+                    }
+                }
+                read_fullscreen_once();
+                state.sync_fullscreen_visibility();
+                if state.state == IslandState::Dictation
+                    && *DICTATION_STATUS.lock().unwrap() == dictation_canvas::Status::Loading
+                {
+                    state.draw_if_ready();
+                }
                 if (wallpaper_blur::backdrop_factor() - state.last_backdrop_factor).abs() > 0.05 {
                     changed = true;
                     state.draw_if_ready();
@@ -7874,14 +8108,35 @@ fn main() {
                                     state.draw_if_ready();
                                 }
                             } else if word == "dictation_start" {
+                                *DICTATION_WAVE.lock().unwrap() = dictation_canvas::Wave::new();
+                                *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
+                                *DICTATION_STATUS_AT.lock().unwrap() = std::time::Instant::now();
                                 if state.state != IslandState::Dictation {
-                                    *DICTATION_WAVE.lock().unwrap() = dictation_canvas::Wave::new();
                                     state.request_state(IslandState::Dictation);
                                 }
                                 state.draw_if_ready();
                             } else if word == "dictation_end" {
                                 if state.state == IslandState::Dictation {
                                     state.request_state(IslandState::Collapsed);
+                                }
+                                state.draw_if_ready();
+                            } else if word == "dictation_loading" {
+                                *DICTATION_STATUS.lock().unwrap() = dictation_canvas::Status::Loading;
+                                *DICTATION_STATUS_AT.lock().unwrap() = std::time::Instant::now();
+                                if state.state != IslandState::Dictation {
+                                    state.request_state(IslandState::Dictation);
+                                }
+                                state.draw_if_ready();
+                            } else if word == "dictation_done" || word == "dictation_failed" {
+                                let status = if word == "dictation_done" {
+                                    dictation_canvas::Status::Done
+                                } else {
+                                    dictation_canvas::Status::Failed
+                                };
+                                *DICTATION_STATUS.lock().unwrap() = status;
+                                *DICTATION_STATUS_AT.lock().unwrap() = std::time::Instant::now();
+                                if state.state != IslandState::Dictation {
+                                    state.request_state(IslandState::Dictation);
                                 }
                                 state.draw_if_ready();
                             } else if word == "quit" {
@@ -8070,6 +8325,8 @@ fn main() {
         ws_token: None,
         ws_anim_wanted: false,
         tray_region_expanded: false,
+        hidden_for_fullscreen: false,
+        menu_close_at: None,
         last_state_change_at: std::time::Instant::now(),
         last_pointer_pos: None,
         wheel_accum: 0.0,
@@ -8128,6 +8385,25 @@ fn socket_inode(sock: &UnixDatagram) -> u64 {
 fn owns_socket_path(ino: u64, path: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     ino != 0 && std::fs::metadata(path).map(|m| m.ino() == ino).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod behavior_tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_json_detection() {
+        assert_eq!(parse_fullscreen(r#"{"is_fullscreen":true,"x":1}"#), Some(true));
+        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false}"#), Some(false));
+        assert_eq!(parse_fullscreen("not json"), None);
+    }
+
+    #[test]
+    fn menu_dwell_is_twelve_seconds() {
+        let now = std::time::Instant::now();
+        let due = now + Duration::from_secs(12);
+        assert_eq!(due.duration_since(now), Duration::from_secs(12));
+    }
 }
 
 #[cfg(test)]

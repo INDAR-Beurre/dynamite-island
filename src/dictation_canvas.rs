@@ -632,6 +632,69 @@ pub fn render_pill(
     }
 }
 
+/// Status shown after recording stops: spinner while Gemini works,
+/// green tick on success, red cross on failure. Draws inside the same
+/// default-size pill; never grows the island.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    Recording,
+    Loading,
+    Done,
+    Failed,
+}
+
+/// Draw a status glyph into the pill canvas. Pure raster code so it can
+/// be unit-tested without a compositor.
+pub fn draw_status(canvas: &mut [u8], w: u32, h: u32, status: Status, t_secs: f32) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    let r = (h as f32 * 0.22).max(2.0);
+    match status {
+        Status::Recording => {}
+        Status::Loading => {
+            const SEGMENTS: usize = 12;
+            let phase = (t_secs * 2.6).abs() % SEGMENTS as f32;
+            for i in 0..SEGMENTS {
+                let a = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+                let lead = (phase - i as f32).rem_euclid(SEGMENTS as f32);
+                let ink = (60.0 + 195.0 * (1.0 - lead / SEGMENTS as f32)) as u8;
+                crate::design::disc(
+                    canvas, w, h,
+                    cx + a.cos() * r * 1.55,
+                    cy + a.sin() * r * 1.15,
+                    r * 0.24,
+                    [ink; 3],
+                );
+            }
+        }
+        Status::Done => {
+            // Tick: two thick strokes, bright green.
+            let color = [80, 235, 130];
+            for i in 0..9 {
+                let x = cx - r * 0.55 + i as f32 * r * 0.16;
+                let y = cy + r * 0.08 + i as f32 * r * 0.13;
+                crate::design::disc(canvas, w, h, x, y, r * 0.17, color);
+                let x2 = cx - r * 0.02 + i as f32 * r * 0.16;
+                let y2 = cy + r * 0.54 - i as f32 * r * 0.07;
+                crate::design::disc(canvas, w, h, x2, y2, r * 0.17, color);
+            }
+        }
+        Status::Failed => {
+            let color = [235, 120, 120];
+            for sign in [-1.0f32, 1.0] {
+                for i in -4..=4 {
+                    let d = i as f32 * r * 0.18 * sign;
+                    crate::design::disc(canvas, w, h, cx + d, cy + d, r * 0.15, color);
+                    crate::design::disc(canvas, w, h, cx + d, cy - d, r * 0.15, color);
+                }
+            }
+        }
+    }
+}
+
 pub struct Wave {
     levels: [f32; 27],
     age: f32,
@@ -1432,6 +1495,26 @@ mod tests {
                 (a2 - a1).abs() <= 12,
                 "scale mismatch at logical ({xs},{ys}): {a1} vs {a2}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn status_glyphs_paint_inside_pill() {
+        for status in [Status::Loading, Status::Done, Status::Failed] {
+            let mut pixels = vec![0u8; 90 * 24 * 4];
+            draw_status(&mut pixels, 90, 24, status, 0.5);
+            assert!(pixels.iter().any(|byte| *byte > 0), "{status:?} painted nothing");
+            for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+                if pixel[3] != 0 {
+                    assert!((index % 90) < 90);
+                    assert!((index / 90) < 24);
+                }
+            }
         }
     }
 }

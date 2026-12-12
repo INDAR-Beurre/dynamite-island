@@ -8,6 +8,16 @@ pub enum Job {
     Finish,
 }
 
+fn island_signal(word: &str) {
+    use std::os::unix::net::UnixDatagram;
+    let path = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/run/user/1000"))
+        .join("dynamite-rust.sock");
+    if let Ok(sock) = UnixDatagram::unbound() {
+        let _ = sock.send_to(word.as_bytes(), path);
+    }
+}
 fn spawn_worker(name: &'static str, job: impl FnOnce() + Send + 'static) {
     if let Err(error) = std::thread::Builder::new()
         .name(name.into())
@@ -53,16 +63,21 @@ pub fn spawn(cfg: crate::config::Config, holding: Arc<AtomicBool>) -> Sender<Job
         for mut recording in delivery {
             if recording.failed() {
                 recording.report_failure();
+                island_signal("dictation_failed");
                 continue;
             }
             while holding.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(10));
             }
             match crate::output::deliver(recording.text()) {
-                Ok(()) => recording.delivered(),
+                Ok(()) => {
+                    recording.delivered();
+                    island_signal("dictation_done");
+                }
                 Err(error) => {
                     recording.fail(&format!("text delivery failed: {error:#}"));
                     recording.report_failure();
+                    island_signal("dictation_failed");
                 }
             }
         }

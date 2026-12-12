@@ -48,6 +48,9 @@ fn dictation_show() {
 fn dictation_hide() {
     dynamite_send("dictation_end");
 }
+fn dictation_loading() {
+    dynamite_send("dictation_loading");
+}
 
 /// ms of silence after speech before we finalize an utterance.
 const SILENCE_MS: u32 = 700;
@@ -290,6 +293,7 @@ fn finalize(
         "static-dictation: queued {} ms of audio",
         utterance.len() / 16
     );
+    dictation_loading();
     if transcriber
         .send(transcription::Job::Audio(std::mem::take(utterance)))
         .is_err()

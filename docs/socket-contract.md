@@ -15,6 +15,9 @@ in this repo; the old `~/.t3/scratch/…` path is gone and is **not** a fallback
 |---|---|---|
 | `dictation_start` | `tools/dictation/src/main.rs:38` `dynamite_send("dictation_start")` | on hotkey press |
 | `dictation_end` | `tools/dictation/src/main.rs:42` `dynamite_send("dictation_end")` | on release |
+| `dictation_loading` | island shows an animated spinner while transcription is pending |
+| `dictation_done` | island shows a green tick for 1.4 s, then collapses |
+| `dictation_failed` | island shows a red cross for 1.4 s, then collapses |
 | `dictation_bars:<v> <v> …` | `tools/dictation/src/main.rs:132` | **one datagram per microphone frame**, values formatted `{v:.3}`, space-separated |
 | `collapsed` | `tools/dictation/src/pill/tsar.rs:129` | **DEAD CODE — not emitted by the shipped binary.** `src/main.rs:67` sets `pill = None` and `try_spawn()` is `#[cfg(test)]`-only; `grep -ac collapsed target/release/static-dictation` → 0. Kept in this table so nobody revives it by accident; the panel owns its own collapsed state. |
 
