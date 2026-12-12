@@ -5013,10 +5013,16 @@ impl Island {
         let Some(layer) = self.layer.clone() else { return };
         let surface = layer.wl_surface().clone();
         if hidden {
+            // Mango keeps the last attached buffer alive when the
+            // layer is merely resized or detached. Move the surface
+            // outside the output instead, with no input region and no
+            // exclusive zone. The draw guard keeps a stale full-size
+            // buffer from being attached again while hidden.
             surface.set_input_region(None);
             layer.set_exclusive_zone(0);
-            layer.set_size(1, 1);
+            layer.set_margin(100000, 0, 0, 0);
         } else {
+            layer.set_margin(stage_margin_top(), 0, 0, 0);
             layer.set_exclusive_zone(pill_strip_px());
             layer.set_size(STAGE_W, STAGE_H);
         }
@@ -6355,6 +6361,13 @@ impl Island {
     }
 
     fn draw_if_ready(&mut self) {
+        // Never attach a full-size pill buffer while a fullscreen-like
+        // client owns the screen. Some compositors keep rendering the
+        // last attached buffer even after the layer is resized to 1x1,
+        // which made the clock drift to arbitrary top positions.
+        if self.hidden_for_fullscreen {
+            return;
+        }
         if self.state == IslandState::Dictation {
             let status = *DICTATION_STATUS.lock().unwrap();
             let at = *DICTATION_STATUS_AT.lock().unwrap();
