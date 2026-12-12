@@ -32,9 +32,9 @@ Single Rust binary · Direct `wlr-layer-shell` · Zero GTK / Qt / QML in the isl
 | :---: | :---: |
 | ![Music](assets/screenshots/music.png) | ![Calendar](assets/screenshots/calendar.png) |
 
-| Displays | Clipboard |
+| Scale shortcut | Clipboard |
 | :---: | :---: |
-| ![Displays](assets/screenshots/displays.png) | ![Clipboard](assets/screenshots/clipboard.png) |
+| ![Display Scaler](assets/screenshots/scaler-click.png) | ![Clipboard](assets/screenshots/clipboard.png) |
 
 | Themes | Wallpapers |
 | :---: | :---: |
@@ -74,9 +74,9 @@ curl -fsSL https://raw.githubusercontent.com/INDAR-Beurre/dynamite-island/main/i
 ## ✨ What You Get
 
 - **🕒 Smart Top Pill** — Shows the live clock at rest; hover left to switch MangoWM workspaces or right for active tray icons.
-- **🎛️ Control Center** — Wi-Fi, Bluetooth, Brightness, Volume, latest notification preview, and Power actions.
+- **🎛️ Control Center** — Wi-Fi, Bluetooth, Brightness, Volume, notification preview, Power actions and a linked Display Scaler.
 - **🔔 Notifications & Volume/Brightness OSD** — Mirrors `org.freedesktop.Notifications` over D-Bus without replacing your daemon. Volume and brightness keys expand the pill cleanly.
-- **🎵 Music, 📅 Calendar, 🖥️ Displays, 📋 Clipboard, 🖼️ Wallpapers & 🎨 Themes** — Built-in panels with smooth 560 ms spring morphs and frosted-glass blur.
+- **🎵 Music, 📅 Calendar, 📋 Clipboard, 🖼️ Wallpapers & 🎨 Themes** — Built-in panels with polished one-bounce morphs and a strict 2 px spacing grid.
 - **🎙️ Hold-to-Speak Dictation** — [`tools/dictation/`](tools/dictation/README.md) records while a key is held, transcribes with **Gemini Transcribe 1**, and shows the waveform inside the default pill. Long speech is chunked for reliability.
 - **⚙️ Dynamite Settings** — a compact monochrome GTK 4 panel with on-demand pages, persistent Apply/Reset actions and a live pill preview. It manages the `gemini_api_key` file dictation actually reads.
 - **🖥️ Display Scaler** — a redesigned per-display scale menu with live preview and automatic 15-second revert, reachable from Control Center and the launcher.
@@ -120,7 +120,7 @@ Drive any panel via `$XDG_RUNTIME_DIR/dynamite-rust.sock`:
 printf 'controlcenter' | socat - UNIX-SENDTO:"$XDG_RUNTIME_DIR/dynamite-rust.sock"
 ```
 
-Supported states: `collapsed`, `controlcenter`, `notifications`, `displays`, `music`, `calendar`, `themes`, `clipboard`, `wallpapers`, `lockscreen`, `unlock`, `dictation_start`, `dictation_end` ([full contract](docs/socket-contract.md)).
+Supported states: `collapsed`, `controlcenter`, `music`, `calendar`, `themes`, `clipboard`, `wallpapers`, `lockscreen`, `unlock`, `dictation_start`, `dictation_end` ([full contract](docs/socket-contract.md)).
 
 ---
 
@@ -189,7 +189,6 @@ Edit `~/.config/dynamite-rust/config.conf` (`key=value`, `#` comments). Defaults
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --release
 python3 scripts/stress/stress.py
-python3 scripts/notification_selftest.py
 ```
 
 ---
