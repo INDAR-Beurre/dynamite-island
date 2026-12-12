@@ -1667,55 +1667,26 @@ fn set_tag_wake_tx(tx: std::os::unix::net::UnixStream) {
 }
 /// Poke the main loop: one byte; ignored on error (a byte already
 /// queued means the loop is already woken).
-/// Parse the fullscreen-ish state from `mmsg get/watch focusing-client`.
+/// Parse `is_fullscreen` from `mmsg get/watch focusing-client`.
 /// Pure parser so it can be unit-tested without a compositor.
-///
-/// MangoWM does not always set the toplevel fullscreen flags for an app
-/// that is visually fullscreen (T3 Code on F12 reports both flags false
-/// while covering nearly the whole monitor). Treat an explicit flag, or
-/// a window covering most of its monitor, as fullscreen so the island
-/// gets out of the way immediately.
 fn parse_fullscreen(json_line: &str) -> Option<bool> {
     let line = json_line.trim();
     if !line.starts_with('{') {
         return None;
     }
-    let flag = |key: &str| -> Option<bool> {
-        for (pattern, value) in [
-            (format!("\"{}\":true", key), true),
-            (format!("\"{}\": true", key), true),
-            (format!("\"{}\":false", key), false),
-            (format!("\"{}\": false", key), false),
-        ] {
-            if line.contains(&pattern) {
-                return Some(value);
-            }
+    // MangoWM emits a JSON boolean. Avoid pulling serde_json into the
+    // island just for one flag.
+    for (pattern, value) in [
+        ("\"is_fullscreen\":true", true),
+        ("\"is_fullscreen\": true", true),
+        ("\"is_fullscreen\":false", false),
+        ("\"is_fullscreen\": false", false),
+    ] {
+        if line.contains(pattern) {
+            return Some(value);
         }
-        None
-    };
-    if flag("is_fullscreen") == Some(true) || flag("is_fakefullscreen") == Some(true) {
-        return Some(true);
     }
-    let num = |key: &str| -> Option<f64> {
-        let compact = format!("\"{}\":", key);
-        let spaced = format!("\"{}\": ", key);
-        let pos = line
-            .find(&compact)
-            .map(|p| p + compact.len())
-            .or_else(|| line.find(&spaced).map(|p| p + spaced.len()))?;
-        let rest = &line[pos..];
-        let end = rest
-            .find(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.' || c == 'e' || c == 'E' || c == '+'))
-            .unwrap_or(rest.len());
-        rest[..end].parse().ok()
-    };
-    let (Some(w), Some(h)) = (num("width"), num("height")) else {
-        return None;
-    };
-    // The focused window in the reported fullscreen-like state is
-    // 1484x934 on a 1504x1002 monitor. A 92% / 90% threshold catches it
-    // and real fullscreen windows without hiding on normal tiling.
-    Some(w >= 1380.0 && h >= 900.0)
+    None
 }
 
 static FULLSCREEN_CACHE: std::sync::OnceLock<std::sync::RwLock<bool>> =
@@ -5013,16 +4984,10 @@ impl Island {
         let Some(layer) = self.layer.clone() else { return };
         let surface = layer.wl_surface().clone();
         if hidden {
-            // Mango keeps the last attached buffer alive when the
-            // layer is merely resized or detached. Move the surface
-            // outside the output instead, with no input region and no
-            // exclusive zone. The draw guard keeps a stale full-size
-            // buffer from being attached again while hidden.
             surface.set_input_region(None);
             layer.set_exclusive_zone(0);
-            layer.set_margin(100000, 0, 0, 0);
+            layer.set_size(1, 1);
         } else {
-            layer.set_margin(stage_margin_top(), 0, 0, 0);
             layer.set_exclusive_zone(pill_strip_px());
             layer.set_size(STAGE_W, STAGE_H);
         }
@@ -6361,13 +6326,6 @@ impl Island {
     }
 
     fn draw_if_ready(&mut self) {
-        // Never attach a full-size pill buffer while a fullscreen-like
-        // client owns the screen. Some compositors keep rendering the
-        // last attached buffer even after the layer is resized to 1x1,
-        // which made the clock drift to arbitrary top positions.
-        if self.hidden_for_fullscreen {
-            return;
-        }
         if self.state == IslandState::Dictation {
             let status = *DICTATION_STATUS.lock().unwrap();
             let at = *DICTATION_STATUS_AT.lock().unwrap();
@@ -6803,9 +6761,11 @@ impl Island {
         // panel (owner-reported live: "cubic and doesn't fit").
         // TrayMenu keeps the pill-row over wallpaper (panel hangs below).
         let pill_on_top = matches!(self.state, IslandState::Collapsed | IslandState::TrayMenu);
-        if render_scale == RENDER_SCALE && (pill_on_top || self.state == IslandState::Dictation) {
-            let hover = (self.state != IslandState::Dictation).then_some(self.pill_mix);
-            draw_top_row_2x(canvas, bw, bh, self.font, hover);
+        // Dictation draws its own top-row capsule (waveform, spinner,
+        // tick) directly at 2x. Re-painting the clock pill here wipes
+        // those glyphs, so dictation must never take this override.
+        if render_scale == RENDER_SCALE && pill_on_top {
+            draw_top_row_2x(canvas, bw, bh, self.font, Some(self.pill_mix));
         }
         let buffer = match pool.create_buffer_in(
             &slot,
@@ -8436,10 +8396,7 @@ mod behavior_tests {
     #[test]
     fn fullscreen_json_detection() {
         assert_eq!(parse_fullscreen(r#"{"is_fullscreen":true,"x":1}"#), Some(true));
-        assert_eq!(parse_fullscreen(r#"{"is_fakefullscreen": true}"#), Some(true));
-        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false, "width":1484,"height":934}"#), Some(true));
-        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false, "width":900,"height":600}"#), Some(false));
-        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false}"#), None);
+        assert_eq!(parse_fullscreen(r#"{"is_fullscreen": false}"#), Some(false));
         assert_eq!(parse_fullscreen("not json"), None);
     }
 
