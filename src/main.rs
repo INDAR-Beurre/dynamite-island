@@ -5062,12 +5062,18 @@ impl Island {
         let Some(layer) = self.layer.clone() else { return };
         let surface = layer.wl_surface().clone();
         if hidden {
+            // Keep the surface mapped and its buffer attached. A null-buffer
+            // commit makes Mango drop the layer surface for good (protocol
+            // error 2, "layer_surface has never been configured"), so it
+            // never comes back when fullscreen ends. Park it offscreen
+            // instead; the draw guard stops repaints while hidden.
             surface.set_input_region(None);
             layer.set_exclusive_zone(0);
-            surface.attach(None, 0, 0);
+            layer.set_margin(100_000, 0, 0, 0);
             surface.commit();
             return;
         }
+        layer.set_margin(stage_margin_top(), 0, 0, 0);
         layer.set_exclusive_zone(pill_strip_px());
         layer.set_size(STAGE_W, STAGE_H);
         surface.commit();
