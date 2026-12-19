@@ -279,12 +279,12 @@ use crate::design as ui;
 // ---------------------------------------------------------------------------
 const LEFT_INSET: f32 = 28.0;
 const CLOCK_PX: f32 = 36.5;
-const CLOCK_CY: f32 = 57.0;
+const CLOCK_CY: f32 = 62.0;
 const WEEKDAY_PX: f32 = 11.5;
-const WEEKDAY_CY: f32 = 89.0;
+const WEEKDAY_CY: f32 = 93.0;
 const DATE_PX: f32 = ui::T_CAPS;
 const DATE_LINE_PX: f32 = 10.5;
-const DATE_CY: f32 = 105.0;
+const DATE_CY: f32 = 108.0;
 
 const COL_GAP: f32 = 24.0;
 const COL_X1: f32 = 584.0;
@@ -1223,7 +1223,13 @@ pub fn fingerprint(data: &MusicData) -> String {
 /// Returns (left edge x0, centre cx).
 pub fn media_column_for(font: &fontdue::Font, clock_str: &str, date_str: &str) -> (f32, f32) {
     let clock_w = layout_text(font, clock_str, CLOCK_PX).width;
-    let date_w = layout_text(font, date_str, DATE_PX).width;
+    let date_w = if let Some((wk, md)) = date_str.split_once(", ") {
+        layout_text(font, wk, WEEKDAY_PX)
+            .width
+            .max(layout_text(font, md, DATE_LINE_PX).width)
+    } else {
+        layout_text(font, date_str, DATE_PX).width
+    };
     let x0 = LEFT_INSET + clock_w.max(date_w) + COL_GAP;
     (x0, (x0 + COL_X1) / 2.0)
 }
@@ -1687,14 +1693,14 @@ pub fn draw_music_panel(
     let loaded = data.artist.is_some() || data.title.is_some();
 
     if !loaded {
-        ui::disc(canvas, w, h, col_cx * s, 47.0 * s, 16.0 * s, ui::ACCENT_WASH);
-        draw_note_glyph(canvas, w, h, col_cx * s, 47.0 * s, 1.15 * s, ui::ACCENT);
+        draw_note_glyph(canvas, w, h, col_cx * s, 52.0 * s, 1.15 * s, ui::INK3);
+        let reg = ui::ui_regular();
         let tmax = (COL_X1 - col_x0 - 24.0) * s;
         let head = ui::ellipsize(
             font,
             "Nothing playing",
             tmax,
-            ui::Style::new(14.5 * s, ui::INK),
+            ui::Style::new(14.0 * s, ui::INK),
         );
         ui::text_mid_c(
             canvas,
@@ -1703,11 +1709,11 @@ pub fn draw_music_panel(
             font,
             &head,
             col_cx * s,
-            81.0 * s,
-            ui::Style::new(14.5 * s, ui::INK),
+            78.0 * s,
+            ui::Style::new(14.0 * s, ui::INK),
         );
         let sub = ui::ellipsize(
-            font,
+            reg,
             "Start a song or video to see controls here",
             tmax,
             ui::Style::new(11.0 * s, ui::INK3),
@@ -1716,10 +1722,10 @@ pub fn draw_music_panel(
             canvas,
             w,
             h,
-            font,
+            reg,
             &sub,
             col_cx * s,
-            104.0 * s,
+            97.0 * s,
             ui::Style::new(11.0 * s, ui::INK3),
         );
 
@@ -2008,15 +2014,17 @@ mod tests {
     fn column_starts_after_date() {
         let font = load_test_font();
         let (x0, _cx) = media_column_for(&font, "23:59", "Wednesday, September 30");
-        let date_w = layout_text(&font, "Wednesday, September 30", DATE_PX).width;
+        let date_w = layout_text(&font, "Wednesday", WEEKDAY_PX)
+            .width
+            .max(layout_text(&font, "September 30", DATE_LINE_PX).width);
         let clock_w = layout_text(&font, "23:59", CLOCK_PX).width;
-        assert!(date_w > clock_w, "test premise: longest date wider than widest clock");
-        assert!((x0 - (LEFT_INSET + date_w) - COL_GAP).abs() < 0.01);
-        // Second combo: the column is driven by whichever string is
-        // wider — assert the formula, not which one wins.
+        assert!((x0 - (LEFT_INSET + clock_w.max(date_w)) - COL_GAP).abs() < 0.01);
+        // Second combo: the column is driven by whichever wrapped line or clock is wider.
         let (x0b, _) = media_column_for(&font, "11:11", "Friday, May 1");
         let clock_wb = layout_text(&font, "11:11", CLOCK_PX).width;
-        let date_wb = layout_text(&font, "Friday, May 1", DATE_PX).width;
+        let date_wb = layout_text(&font, "Friday", WEEKDAY_PX)
+            .width
+            .max(layout_text(&font, "May 1", DATE_LINE_PX).width);
         assert!((x0b - (LEFT_INSET + clock_wb.max(date_wb)) - COL_GAP).abs() < 0.01);
     }
 

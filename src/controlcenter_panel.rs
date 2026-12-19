@@ -319,7 +319,7 @@ pub const CC_W: u32 = 438;
 /// still passes with 401 (smaller fits).
 /// iter109: 401 -> 447 — three power-level buttons below the card
 /// (row 401..433, 14 px above and below it).
-pub const CC_H: u32 = 447;
+pub const CC_H: u32 = 434;
 pub const CC_RADIUS: f32 = 20.0;
 pub const CC_PAD: f32 = 20.0; // inner padding (settings readout: 14 px)
 pub const CC_CONTENT_W: f32 = CC_W as f32 - 2.0 * CC_PAD; // 410
@@ -461,7 +461,7 @@ const C_HEADER_DIVIDER: (u8, u8, u8) = (36, 38, 42);
 const GRID_Y: f32 = 54.0; // iter89: 48 -> 36 (keep the 12 px header->grid gap)
 const PILL_W: f32 = 194.0;
 const PILL_H: f32 = 54.0;
-const PILL_R: f32 = 12.0;
+const PILL_R: f32 = 11.0;
 const GRID_GAP: f32 = 10.0;
 const CIRCLE_D: f32 = 48.0; // video-measured icon circle (critic defect 11)
 const CIRCLE_MARGIN: f32 = 10.0;
@@ -506,8 +506,8 @@ const NOTIF_TITLE_Y: f32 = 348.0; // iter91: 352 -> 348 (R3, -4)
 const NOTIF_SUB_Y: f32 = 366.0; // iter91: 370 -> 366 (R3, -4)
 
 /// Power-level row below the notification card: three equal pills.
-const POWER_Y: f32 = 382.0;
-const POWER_H: f32 = 44.0;
+const POWER_Y: f32 = 374.0;
+const POWER_H: f32 = 40.0;
 const POWER_GAP: f32 = 10.0;
 const POWER_R: f32 = 12.0;
 
@@ -600,8 +600,8 @@ pub fn cc_layout() -> CcLayout {
     // 246..282, card 296..395, panel bottom 409. Labels sit 4 px above
     // their track (11 px text in a 14 px line box).
     // iter89: whole stack -12 with GRID_Y 48 -> 36.
-    let display_track = Rect::new(TRACK_X, 214.0, TRACK_W, TRACK_H);
-    let sound_track = Rect::new(TRACK_X, 266.0, TRACK_W, TRACK_H);
+    let display_track = Rect::new(TRACK_X, 210.0, TRACK_W, TRACK_H);
+    let sound_track = Rect::new(TRACK_X, 262.0, TRACK_W, TRACK_H);
     // iter86: the end-button HIT rect still spans the full track
     // height (28x36) — only its drawing changed (bare chevron now).
     let end_btn = |track: Rect| {
@@ -648,10 +648,10 @@ pub fn cc_layout() -> CcLayout {
         header_divider: Rect::new(CC_PAD, HEADER_DIVIDER_Y, CC_CONTENT_W, 1.0),
         toggle_pills: pills,
         toggle_circles: circles,
-        display_label: Rect::new(CC_PAD, 194.0, CC_CONTENT_W, 14.0),
+        display_label: Rect::new(CC_PAD, 192.0, CC_CONTENT_W, 14.0),
         display_track,
         display_end_btn: end_btn(display_track),
-        sound_label: Rect::new(CC_PAD, 246.0, CC_CONTENT_W, 14.0),
+        sound_label: Rect::new(CC_PAD, 244.0, CC_CONTENT_W, 14.0),
         sound_track,
         sound_end_btn: end_btn(sound_track),
         bell_circle: Rect::new(
@@ -676,7 +676,7 @@ pub fn cc_layout() -> CcLayout {
         // hit slack, ending 286, must clear it — see the test).
         // iter91 (R3): padding 12 -> 8, bell block -4 — card 296..387
         // (91 tall), bell 304..338, title 348, sub 366, panel 401.
-        notif_card: Rect::new(CC_PAD, 310.0, CC_CONTENT_W, 64.0),
+        notif_card: Rect::new(CC_PAD, 300.0, CC_CONTENT_W, 56.0),
         notif_title: Rect::new(CC_PAD, NOTIF_TITLE_Y, CC_CONTENT_W, 16.0),
         notif_sub: Rect::new(CC_PAD, NOTIF_SUB_Y, CC_CONTENT_W, 14.0),
         power_buttons,
@@ -2940,7 +2940,7 @@ pub(crate) fn draw_battery_badge(
     let bx = right_x - bw;
     let by = cy - bh * 0.5;
 
-    design::recessed_well(canvas, w, h, bx, by, bw, bh, bh * 0.5, false);
+    let _ = (by, bh);
 
     let fill_rgb = if pct <= 20 {
         design::red()
@@ -3820,65 +3820,25 @@ pub fn draw_controlcenter_panel(
         let disc_cx = pill.x + 27.0;
         let disc_cy = pill.cy();
 
+        let _ = (disc_r, disc_d, i);
+        let p = design::palette();
+        let bg_a = if active { 0.11 } else { 0.04 };
+        design::fill_rr_alpha(
+            canvas,
+            w,
+            h,
+            pill.x * s,
+            pill.y * s,
+            pill.w * s,
+            pill.h * s,
+            PILL_R * s,
+            p.foreground,
+            bg_a,
+        );
         let glyph_col = if active {
-            design::accent_card(
-                canvas,
-                w,
-                h,
-                pill.x * s,
-                pill.y * s,
-                pill.w * s,
-                pill.h * s,
-                PILL_R * s,
-            );
-            design::glow_radial(
-                canvas,
-                w,
-                h,
-                disc_cx * s,
-                disc_cy * s,
-                28.0 * s,
-                design::ACCENT,
-                0.22,
-            );
-            design::accent_pill_grad(
-                canvas,
-                w,
-                h,
-                (disc_cx - disc_r) * s,
-                (disc_cy - disc_r) * s,
-                disc_d * s,
-                disc_d * s,
-                disc_r * s,
-            );
-            design::on_accent()
+            p.foreground
         } else {
-            design::glass_card(
-                canvas,
-                w,
-                h,
-                pill.x * s,
-                pill.y * s,
-                pill.w * s,
-                pill.h * s,
-                PILL_R * s,
-                design::SURF1_TOP,
-                design::SURF1_BOT,
-                design::INK,
-                0.13,
-            );
-            design::recessed_well(
-                canvas,
-                w,
-                h,
-                (disc_cx - disc_r) * s,
-                (disc_cy - disc_r) * s,
-                disc_d * s,
-                disc_d * s,
-                disc_r * s,
-                false,
-            );
-            design::INK2
+            p.foreground_muted
         };
 
         let glyph_rgb = (glyph_col[0], glyph_col[1], glyph_col[2]);
@@ -3928,20 +3888,21 @@ pub fn draw_controlcenter_panel(
         let ax_text_w = if has_chev { pill.w - 52.0 - 30.0 } else { pill.w - 52.0 - 12.0 };
         let name_st = design::Style::new(12.5 * s, design::INK);
         let sub_col = if active { design::INK2 } else { design::INK3 };
-        let sub_st = design::Style::new(design::T_CAPS * s, sub_col);
+        let reg = design::ui_regular();
+        let sub_st = design::Style::new(11.0 * s, sub_col);
         let name_h = design::line_h(ui_font, name_st);
-        let sub_h = design::line_h(ui_font, sub_st);
-        let block_top = pill.y * s + (pill.h * s - name_h - sub_h - 3.0 * s) * 0.5;
+        let sub_h = design::line_h(reg, sub_st);
+        let block_top = pill.y * s + (pill.h * s - name_h - sub_h - 2.0 * s) * 0.5;
         design::text(canvas, w, h, ui_font, def.name, tx * s, block_top, name_st);
-        let sub = design::ellipsize(ui_font, &data.subtext(def), ax_text_w * s, sub_st);
+        let sub = design::ellipsize(reg, &data.subtext(def), ax_text_w * s, sub_st);
         design::text(
             canvas,
             w,
             h,
-            ui_font,
+            reg,
             &sub,
             tx * s,
-            block_top + name_h + 3.0 * s,
+            block_top + name_h + 2.0 * s,
             sub_st,
         );
     }
@@ -3974,9 +3935,9 @@ pub fn draw_controlcenter_panel(
         data.sound_level,
     );
 
-    // --- Notification Card ---
+    // --- Notifications Row (single borderless tonal surface, zero rules) ---
     let unread = data.notification_count.unwrap_or(0);
-    design::glass_card(
+    design::fill_rr_alpha(
         canvas,
         w,
         h,
@@ -3984,17 +3945,13 @@ pub fn draw_controlcenter_panel(
         l.notif_card.y * s,
         l.notif_card.w * s,
         l.notif_card.h * s,
-        NOTIF_CARD_R * s,
-        design::SURF1_TOP,
-        design::SURF1_BOT,
-        design::INK,
-        0.14,
+        PILL_R * s,
+        design::palette().foreground,
+        0.04,
     );
-    let bell_cx = l.notif_card.x + 28.0;
+    let bell_cx = l.notif_card.x + 24.0;
     let bell_cy = l.notif_card.cy();
-    let bell_ink = if unread > 0 { design::ACCENT } else { design::INK2 };
-    design::disc_alpha(canvas, w, h, bell_cx * s, bell_cy * s, 16.0 * s,
-        bell_ink, if unread > 0 { 0.16 } else { 0.07 });
+    let bell_ink = if unread > 0 { design::INK } else { design::INK3 };
     draw_icon(
         canvas,
         w,
@@ -4007,39 +3964,38 @@ pub fn draw_controlcenter_panel(
         (bell_ink[0], bell_ink[1], bell_ink[2]),
     );
 
-    let n_tx = (l.notif_card.x + 54.0) * s;
-    let n_max_w = (l.notif_card.w - 54.0 - 32.0) * s;
-    let title_st = design::Style::new(13.5 * s, design::INK);
-    let sub_st = design::Style::new(design::T_BODY * s, design::INK3);
+    let n_tx = (l.notif_card.x + 48.0) * s;
+    let n_max_w = (l.notif_card.w - 48.0 - 28.0) * s;
+    let reg = design::ui_regular();
+    let title_st = design::Style::new(13.0 * s, design::INK);
+    let sub_st = design::Style::new(11.0 * s, design::INK3);
     let th = design::line_h(ui_font, title_st);
-    let sh = design::line_h(ui_font, sub_st);
-    let n_top = l.notif_card.y * s + (l.notif_card.h * s - (th + sh + 3.0 * s)) * 0.5;
+    let sh = design::line_h(reg, sub_st);
+    let n_top = l.notif_card.y * s + (l.notif_card.h * s - (th + sh + 2.0 * s)) * 0.5;
 
     let title_str = match data.notification_count {
         None => "Notifications".to_string(),
         Some(0) => "All caught up".to_string(),
-        Some(1) => "1 unread notification".to_string(),
-        Some(count) => format!("{count} unread notifications"),
+        Some(1) => "1 unread".to_string(),
+        Some(count) => format!("{count} unread"),
     };
     let sub_str = if data.focus_on {
-        "Focus is on · Alerts silenced"
-    } else if data.notification_count.is_none() {
-        "Unread count unavailable"
+        "Alerts silenced"
     } else {
         "Open notification center"
     };
     let title_str = design::ellipsize(ui_font, &title_str, n_max_w, title_st);
-    let sub_str = design::ellipsize(ui_font, sub_str, n_max_w, sub_st);
+    let sub_str = design::ellipsize(reg, sub_str, n_max_w, sub_st);
 
     design::text(canvas, w, h, ui_font, &title_str, n_tx, n_top, title_st);
     design::text(
         canvas,
         w,
         h,
-        ui_font,
+        reg,
         &sub_str,
         n_tx,
-        n_top + th + 3.0 * s,
+        n_top + th + 2.0 * s,
         sub_st,
     );
     draw_chevron_right(
@@ -4052,8 +4008,9 @@ pub fn draw_controlcenter_panel(
         (design::INK3[0], design::INK3[1], design::INK3[2]),
     );
 
-    // --- Power Mode Segmented Control: recessed_well housing + elevated active segment ---
-    design::recessed_well(
+    // --- Power Profile Strip (clean borderless tonal segmented control) ---
+    let p_col = design::palette().foreground;
+    design::fill_rr_alpha(
         canvas,
         w,
         h,
@@ -4061,18 +4018,23 @@ pub fn draw_controlcenter_panel(
         POWER_Y * s,
         CC_CONTENT_W * s,
         POWER_H * s,
-        POWER_R * s,
-        false,
+        10.0 * s,
+        p_col,
+        0.04,
     );
     let level = live_power_level() as usize;
-    let seg_w = (CC_CONTENT_W - 6.0) / 3.0;
-    let seg_h = POWER_H - 6.0;
-    let seg_y = POWER_Y + 3.0;
+    let seg_pad = 3.0;
+    let seg_w = (CC_CONTENT_W - seg_pad * 2.0) / 3.0;
+    let seg_h = POWER_H - seg_pad * 2.0;
+    let seg_y = POWER_Y + seg_pad;
+    let seg_cy = POWER_Y + POWER_H * 0.5;
+    let reg = design::ui_regular();
     for (i, _) in l.power_buttons.iter().enumerate() {
-        let sx = CC_PAD + 3.0 + i as f32 * seg_w;
+        let sx = CC_PAD + seg_pad + i as f32 * seg_w;
+        let cx = sx + seg_w * 0.5;
         let selected = i == level;
         if selected {
-            design::accent_pill_grad(
+            design::fill_rr_alpha(
                 canvas,
                 w,
                 h,
@@ -4080,19 +4042,22 @@ pub fn draw_controlcenter_panel(
                 seg_y * s,
                 seg_w * s,
                 seg_h * s,
-                (POWER_R - 2.5) * s,
+                7.5 * s,
+                p_col,
+                0.115,
             );
         }
-        let fg = if selected { design::on_accent() } else { design::INK3 };
+        let f = if selected { ui_font } else { reg };
+        let fg = if selected { design::INK } else { design::INK3 };
         design::text_mid_c(
             canvas,
             w,
             h,
-            ui_font,
+            f,
             POWER_LEVELS[i].0,
-            (sx + seg_w * 0.5) * s,
-            (seg_y + seg_h * 0.5) * s,
-            design::Style::new(design::T_BODY * s, fg),
+            cx * s,
+            seg_cy * s,
+            design::Style::new(11.5 * s, fg),
         );
     }
 }
@@ -4185,8 +4150,8 @@ fn draw_slider(
             h,
             btn.cx() * s,
             btn.cy() * s,
-            9.0 * s,
-            (design::INK2[0], design::INK2[1], design::INK2[2]),
+            8.5 * s,
+            (design::INK3[0], design::INK3[1], design::INK3[2]),
         );
     }
 }

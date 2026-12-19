@@ -1928,20 +1928,7 @@ fn draw_empty_state(
     let ch = 92.0 * s;
     let cx = (PANEL_W as f32 * 0.5) * s;
     let cy = 152.0 * s;
-    ui::glass_card(
-        canvas,
-        w,
-        h,
-        cx - cw * 0.5,
-        cy - ch * 0.5,
-        cw,
-        ch,
-        12.0 * s,
-        ui::SURF1_TOP,
-        ui::SURF1_BOT,
-        ui::INK,
-        0.10,
-    );
+    let _ = (cw, ch);
     let (headline, sub) = if !has_entries && refreshing {
         ("Syncing clipboard…", "Loading recent copies from cliphist")
     } else if !has_entries {
@@ -1949,7 +1936,16 @@ fn draw_empty_state(
     } else {
         ("No matching clipboard items", "Try another query or press Esc to clear")
     };
-    draw_magnifier(canvas, w, h, cx, cy - 20.0 * s, 0.9 * s, ui::INK3);
+    if !has_entries && !refreshing {
+        let bw = 16.0 * s;
+        let bh = 20.0 * s;
+        let bx = cx - bw * 0.5;
+        let by = cy - 30.0 * s;
+        ui::stroke_rr(canvas, w, h, bx, by + 2.0 * s, bw, bh - 2.0 * s, 3.0 * s, 1.3 * s, ui::INK3, 0.85);
+        ui::fill_rr(canvas, w, h, cx - 4.0 * s, by, 8.0 * s, 4.0 * s, 1.5 * s, ui::INK3);
+    } else {
+        draw_magnifier(canvas, w, h, cx, cy - 20.0 * s, 0.9 * s, ui::INK3);
+    }
     ui::text_mid_c(
         canvas,
         w,

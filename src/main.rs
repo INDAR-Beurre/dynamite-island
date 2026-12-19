@@ -212,10 +212,10 @@ impl IslandState {
             Self::Power => (power_panel::PANEL_W, power_panel::PANEL_H),
             Self::Music => (612, cfg().expanded_height),
             Self::Calendar => (342, 262), // iter89: was 280 — column -18, PANEL_H 262 (was 300 iter88)
-            Self::ControlCenter => (438, 447), // iter109: +46 power-level row, CC_H 447
+            Self::ControlCenter => (controlcenter_panel::CC_W, controlcenter_panel::CC_H),
             Self::Launcher => (504, 366),
-            Self::Wallpaper => (1008, 270),
-            Self::Themes => (600, 366),
+            Self::Wallpaper => (wallpaper_panel::PANEL_W, wallpaper_panel::PANEL_H),
+            Self::Themes => (themes_panel::PANEL_W, themes_panel::PANEL_H),
             Self::Clipboard => clipboard_panel::panel_size(),
             Self::TrayMenu => crate::tray::tray_menu_size(),
             Self::Lockscreen => lockscreen_size(),
@@ -2553,14 +2553,21 @@ pub(crate) fn ui_font() -> &'static fontdue::Font {
 }
 
 fn load_ui_font() -> fontdue::Font {
-    const EMBEDDED_BOLD: &[u8] = include_bytes!("../assets/fonts/Quicksand-Bold.ttf");
+    // Crisp Swiss grotesque Inter SemiBold (41 KB, SIL OFL 1.1) — replaces
+    // bubbly Quicksand Bold as the island's primary UI face.
+    const EMBEDDED_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-UI-SemiBold.ttf");
     static LOGGED: std::sync::Once = std::sync::Once::new();
+    let found = fontdue::Font::from_bytes(EMBEDDED_BOLD, fontdue::FontSettings::default())
+        .expect("embedded Inter-UI-SemiBold.ttf");
+    LOGGED.call_once(|| {
+        eprintln!("dynamite-rust: UI font embedded Inter-UI-SemiBold.ttf (wght 600, opsz 20)");
+    });
+    return found;
+    #[allow(unreachable_code)]
     let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push((dir.join("../../assets/fonts/Quicksand-Bold.ttf"), "exe"));
-            candidates.push((dir.join("../../../assets/fonts/Quicksand-Bold.ttf"), "exe"));
-            candidates.push((dir.join("assets/fonts/Quicksand-Bold.ttf"), "exe"));
+            candidates.push((dir.join("../../assets/fonts/Inter-UI-SemiBold.ttf"), "exe"));
         }
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);

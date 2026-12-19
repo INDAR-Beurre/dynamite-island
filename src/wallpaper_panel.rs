@@ -25,18 +25,18 @@ use crate::design as ui;
 // ---------------------------------------------------------------------------
 pub const PANEL_W: u32 = 1008;
 #[allow(dead_code)]
-pub const PANEL_H: u32 = 270;
+pub const PANEL_H: u32 = 246;
 
 const PAD_X: f32 = 24.0;
 
 /// Header band (y = 12..46, cy = 29).
-const HEADER_CY: f32 = 30.0;
+const HEADER_CY: f32 = 28.0;
 const COUNT_PILL_H: f32 = 22.0;
 
 /// Recessed search bar, right-aligned in header.
-const SEARCH_X: f32 = 696.0;
-const SEARCH_Y: f32 = 14.0;
-const SEARCH_W: f32 = 288.0;
+const SEARCH_X: f32 = 700.0;
+const SEARCH_Y: f32 = 12.0;
+const SEARCH_W: f32 = 284.0;
 const SEARCH_H: f32 = 32.0;
 const SEARCH_R: f32 = 10.0;
 const MAGNIFIER_CX: f32 = SEARCH_X + 17.0;
@@ -54,11 +54,11 @@ pub const THUMB_H: u32 = 96;
 pub const SEL_W: u32 = 225;
 pub const SEL_H: u32 = 138;
 /// Thumb left edges, display order (12 px gaps, row span 59..948).
-pub const THUMB_XS: [f32; 5] = [55.5, 223.5, 391.5, 630.5, 798.5];
+pub const THUMB_XS: [f32; 5] = [61.5, 225.5, 391.5, 628.5, 792.5];
 /// Unselected thumb top (centred vertically on the same line as the selected thumb: cy = 129).
-pub const THUMB_Y: f32 = 85.0;
+pub const THUMB_Y: f32 = 79.0;
 /// Selected thumb top (60..198, cy = 129).
-pub const SEL_Y: f32 = 64.0;
+pub const SEL_Y: f32 = 58.0;
 
 const THUMB_R: f32 = 8.0;
 const SEL_R: f32 = 10.0;
@@ -67,12 +67,12 @@ const OUTLINE_T: f32 = 2.0;
 const OUTLINE_R: f32 = 12.0;
 
 /// Bottom bar (below subtle hairline rule at y = 224).
-const RULE_Y: f32 = 224.0;
-const BOTTOM_CY: f32 = 244.0;
+const RULE_Y: f32 = 206.0;
+const BOTTOM_CY: f32 = 221.0;
 
 /// Sculpted obsidian glass `< Previous` / `Next >` pill buttons on right of bottom bar.
-const PREV_BTN_RECT: (f32, f32, f32, f32) = (812.0, 231.0, 90.0, 26.0);
-const NEXT_BTN_RECT: (f32, f32, f32, f32) = (910.0, 231.0, 74.0, 26.0);
+const PREV_BTN_RECT: (f32, f32, f32, f32) = (808.0, 208.0, 88.0, 26.0);
+const NEXT_BTN_RECT: (f32, f32, f32, f32) = (908.0, 208.0, 76.0, 26.0);
 const NAV_BTN_R: f32 = 13.0;
 
 /// Legacy-named public tokens kept for API compatibility.
@@ -397,28 +397,24 @@ fn draw_filmstrip_card(
     }
 
     if is_selected {
+        // Flush 1 px inner rim directly on the image edge — zero floating wireframe gap.
         ui::stroke_rr(
             canvas,
             w,
             h,
-            x - OUTLINE_PAD,
-            y - OUTLINE_PAD,
-            cw + 2.0 * OUTLINE_PAD,
-            ch + 2.0 * OUTLINE_PAD,
-            OUTLINE_R,
-            1.5,
+            x,
+            y,
+            cw,
+            ch,
+            SEL_R,
+            1.0,
             ui::INK,
-            0.92,
+            0.32,
         );
-        let st = ui::Style::new(ui::T_BODY, ui::INK);
-        let label = ui::ellipsize(font, filename, cw + 18.0, st);
-        ui::text_mid_c(canvas, w, h, font, &label, x + cw * 0.5, y + ch + 13.0, st);
+        let _ = (OUTLINE_PAD, OUTLINE_R);
+        let _ = (font, filename);
     } else {
-        // Subtle 1 px glass border + ellipsized muted filename.
-        ui::stroke_rr(canvas, w, h, x, y, cw, ch, r, 1.0, ui::INK, 0.14);
-        let st = ui::Style::new(ui::T_MICRO, ui::INK3);
-        let label = ui::ellipsize(font, filename, cw - 4.0, st);
-        ui::text_mid_c(canvas, w, h, font, &label, x + cw * 0.5, y + ch + 12.0, st);
+        let _ = (font, filename);
     }
 }
 
@@ -442,15 +438,16 @@ fn draw_bottom_bar(
         let shown_file = ui::ellipsize(font, file, 250.0, name_st);
         let fw = ui::text_mid(canvas, w, h, font, &shown_file, PAD_X, BOTTOM_CY, name_st);
 
-        // Theme chip (ACCENT_WASH + ACCENT).
-        let chip_x = PAD_X + fw + 10.0;
-        let chip_st = ui::Style::new(ui::T_CAPS, ui::ACCENT);
-        let _ = (chip_st, CHIP_MIN_W, CHIP_H);
+        let reg = ui::ui_regular();
+        let dot_x = PAD_X + fw + 8.0;
+        let sep_w = ui::text_mid(canvas, w, h, reg, "·", dot_x, BOTTOM_CY, ui::Style::new(ui::T_BODY, ui::INK4));
+        let chip_x = dot_x + sep_w + 8.0;
+        let _ = (CHIP_MIN_W, CHIP_H);
         ui::text_mid(
             canvas,
             w,
             h,
-            font,
+            reg,
             theme,
             chip_x,
             BOTTOM_CY,
@@ -478,7 +475,7 @@ fn draw_bottom_bar(
         h,
         font,
         counter,
-        PREV_BTN_RECT.0 - 14.0,
+        PREV_BTN_RECT.0 - 24.0,
         BOTTOM_CY,
         counter_st,
     );

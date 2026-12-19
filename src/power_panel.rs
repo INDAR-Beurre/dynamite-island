@@ -14,21 +14,21 @@ use fontdue::{Font, FontSettings};
 use crate::design as ui;
 
 pub const PANEL_W: u32 = 348;
-pub const PANEL_H: u32 = 128;
+pub const PANEL_H: u32 = 120;
 
 const PAD_X: f32 = 20.0;
 const HEADER_CY: f32 = 24.0;
 const RULE_Y: f32 = 29.5;
 
-const TILE_Y: f32 = 44.0;
+const TILE_Y: f32 = 42.0;
 const TILE_W: f32 = 54.0;
-const TILE_H: f32 = 64.0;
+const TILE_H: f32 = 58.0;
 const TILE_GAP: f32 = 9.5;
 const TILE_R: f32 = 12.0;
 
 const WELL_R: f32 = 14.0;
-const ICON_CY: f32 = 67.0;
-const LABEL_CY: f32 = 93.0;
+const ICON_CY: f32 = 62.0;
+const LABEL_CY: f32 = 86.0;
 const LABEL_PX: f32 = 9.5;
 const ICON_PX: f32 = 14.5;
 const CENTRE_ICON_PX: f32 = 16.5;
@@ -365,15 +365,7 @@ pub fn draw_power_panel(
         HEADER_CY * s,
         ui::Style::new(ui::T_CAPS * s, ui::INK3),
     );
-    ui::rule(
-        canvas,
-        w,
-        h,
-        PAD_X * s,
-        RULE_Y * s,
-        (PANEL_W as f32 - PAD_X * 2.0) * s,
-        0.06,
-    );
+    let _ = RULE_Y;
 
     // (b) 5 sculpted Obsidian Glass action tiles.
     let icon: Option<&Font> = match shared_icon_font {
@@ -388,7 +380,7 @@ pub fn draw_power_panel(
         let st = tile_style(idx);
 
         if is_lock {
-            ui::accent_card(
+            ui::fill_rr_alpha(
                 canvas,
                 w,
                 h,
@@ -396,24 +388,12 @@ pub fn draw_power_panel(
                 TILE_Y * s,
                 TILE_W * s,
                 TILE_H * s,
-                TILE_R * s,
-            );
-        } else {
-            ui::glass_card(
-                canvas,
-                w,
-                h,
-                tx * s,
-                TILE_Y * s,
-                TILE_W * s,
-                TILE_H * s,
-                TILE_R * s,
-                ui::SURF1_TOP,
-                ui::SURF1_BOT,
-                ui::INK,
-                0.14,
+                10.0 * s,
+                ui::palette().foreground,
+                0.08,
             );
         }
+
 
         // Soft ambient glow inside the tile behind the circular icon well.
         ui::glow_radial(

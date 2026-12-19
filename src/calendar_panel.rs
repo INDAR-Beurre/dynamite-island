@@ -572,20 +572,24 @@ pub fn draw_calendar_panel_with_offset(
         year_st,
     );
 
-    // (b) Circular glass `<` / `>` navigation buttons at existing chevron coords.
-    for (cx, glyph) in [(CHEV_LEFT_CX, "<"), (CHEV_RIGHT_CX, ">")] {
-        ui::disc(canvas, w, h, cx * s, CHEV_BTN_CY * s, CHEV_BTN_R * s, ui::SURF1);
-        draw_text_centred_at(
-            canvas,
-            w,
-            h,
-            font,
-            glyph,
-            CHEV_PX * s,
-            cx * s,
-            CHEV_CY * s,
-            ui::INK2,
-        );
+    // (b) Soft borderless circular `<` / `>` navigation buttons with crisp thin chevrons.
+    for (cx, dir) in [(CHEV_LEFT_CX, -1.0f32), (CHEV_RIGHT_CX, 1.0f32)] {
+        ui::disc_alpha(canvas, w, h, cx * s, CHEV_BTN_CY * s, CHEV_BTN_R * s, ui::palette().foreground, 0.05);
+        let c = (cx * s, CHEV_BTN_CY * s);
+        let dx = 2.6 * s * dir;
+        let dy = 4.2 * s;
+        let tip = (c.0 + dx * 0.65, c.1);
+        let top = (c.0 - dx * 0.65, c.1 - dy);
+        let bot = (c.0 - dx * 0.65, c.1 + dy);
+        let t = 1.35 * s;
+        for (a, b) in [(top, tip), (tip, bot)] {
+            let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+            let steps = (len * 2.0).ceil().max(1.0) as i32;
+            for k in 0..=steps {
+                let u = k as f32 / steps as f32;
+                ui::disc_raw(canvas, w, h, a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u, t * 0.5, ui::INK2);
+            }
+        }
     }
 
     // Subtle hairline separator between header and weekday row (below y=20).
@@ -605,15 +609,13 @@ pub fn draw_calendar_panel_with_offset(
         ui::text_c(canvas, w, h, font, label, COL_X[col] * s, caps_top, st);
     }
 
-    // Subtle divider between weekday row and 6-row date grid.
-    ui::rule(canvas, w, h, 20.0 * s, 48.0 * s, 302.0 * s, 0.07);
+    // Pure negative space — zero divider lines in the calendar matrix.
 
     // (e) Today badge: soft ambient sapphire `ui::glow_radial` behind a
     // luminous gradient circle (`ui::accent_pill_grad`).
     if show_today {
         let (tcx, tcy) = (COL_X[today_col] * s, ROW_Y[today_row] * s);
-        ui::fill_rr_alpha(canvas, w, h, 14.0 * s, tcy - 13.0 * s,
-            314.0 * s, 26.0 * s, 13.0 * s, ui::ACCENT, 0.095);
+        // Editorial matrix: pure negative space (no full-width week pill bar).
         ui::glow_radial(
             canvas,
             w,

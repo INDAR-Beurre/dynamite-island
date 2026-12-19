@@ -52,6 +52,71 @@ pub fn amber() -> [u8; 3] { palette().warning }
 pub fn red() -> [u8; 3] { palette().error }
 pub fn shadow() -> [u8; 3] { palette().shadow }
 
+/// Embedded static Inter UI Regular (wght 450, opsz 14, SIL OFL 1.1, ~41 KB).
+pub fn ui_regular() -> &'static fontdue::Font {
+    static FONT: OnceLock<fontdue::Font> = OnceLock::new();
+    FONT.get_or_init(|| {
+        const BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-UI-Regular.ttf");
+        fontdue::Font::from_bytes(BYTES, fontdue::FontSettings::default())
+            .expect("embedded Inter-UI-Regular.ttf")
+    })
+}
+
+/// Draw a real whisper-subtle 1 px horizontal hairline divider.
+pub fn rule_live(canvas: &mut [u8], w: u32, h: u32, x: f32, y: f32, len: f32, alpha: f32) {
+    if len <= 0.0 || alpha <= 0.0 {
+        return;
+    }
+    let p = palette();
+    let rgb = if p.is_obsidian { [255, 255, 255] } else { p.foreground };
+    fill_rr_alpha(canvas, w, h, x, y, len, 1.0, 0.0, rgb, alpha);
+}
+
+/// Draw a real whisper-subtle 1 px vertical hairline divider.
+pub fn vrule_live(canvas: &mut [u8], w: u32, h: u32, x: f32, y: f32, len: f32, alpha: f32) {
+    if len <= 0.0 || alpha <= 0.0 {
+        return;
+    }
+    let p = palette();
+    let rgb = if p.is_obsidian { [255, 255, 255] } else { p.foreground };
+    fill_rr_alpha(canvas, w, h, x, y, 1.0, len, 0.0, rgb, alpha);
+}
+
+/// Flush 6-swatch architectural spectrum bar (edge-to-edge chips, exact RGB).
+/// Inspired by Pantone / Japanese print chips — zero floating polka dots.
+#[allow(clippy::too_many_arguments)]
+pub fn spectrum_bar(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    x: f32,
+    y: f32,
+    bar_w: f32,
+    bar_h: f32,
+    radius: f32,
+    colors: &[(u8, u8, u8); 6],
+) {
+    let x0 = x.floor() as i32;
+    let x1 = (x + bar_w).ceil() as i32;
+    let y0 = y.floor() as i32;
+    let y1 = (y + bar_h).ceil() as i32;
+    let chip_w = bar_w / 6.0;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let lx = px as f32 + 0.5 - x;
+            let ly = py as f32 + 0.5 - y;
+            let d = sdf(lx, ly, bar_w, bar_h, radius);
+            let a = (0.5 - d).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let idx = ((lx / chip_w).floor() as isize).clamp(0, 5) as usize;
+            let c = colors[idx];
+            blend_px(canvas, w, h, px, py, [c.0, c.1, c.2], a);
+        }
+    }
+}
+
 /// Map legacy monochrome sentinel constants to the active semantic palette.
 /// Identity when `p.is_obsidian` is true, so classic solid black stays exact.
 #[inline]
@@ -773,7 +838,11 @@ pub fn accent_card(
     radius: f32,
 ) {
     let p = palette();
-    fill_rr(canvas, w, h, x, y, cw, ch, radius, p.selection);
+    if p.is_obsidian {
+        fill_rr(canvas, w, h, x, y, cw, ch, radius, p.selection);
+    } else {
+        fill_rr_alpha(canvas, w, h, x, y, cw, ch, radius, p.foreground, 0.085);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,10 +858,11 @@ pub fn recessed_well(
     focused: bool,
 ) {
     let p = palette();
-    fill_rr(canvas, w, h, x, y, cw, ch, radius, p.well());
-    if focused {
-        let a = if p.is_obsidian { 0.18 } else { 0.16 };
-        stroke_rr(canvas, w, h, x, y, cw, ch, radius, 1.0, p.foreground_muted, a);
+    if p.is_obsidian {
+        fill_rr(canvas, w, h, x, y, cw, ch, radius, p.well());
+    } else {
+        let a = if focused { 0.055 } else { 0.038 };
+        fill_rr_alpha(canvas, w, h, x, y, cw, ch, radius, p.foreground, a);
     }
 }
 
@@ -824,25 +894,21 @@ pub fn slider_bar(
     level: f32,
 ) {
     let lv = level.clamp(0.0, 1.0);
-    // Keep track slim and refined (centered vertically inside the allocated slot).
-    let track_h = (rh * 0.55).clamp(4.0, 6.0);
+    // Clean native capsule slider: smooth 6 px track + subtle circular thumb.
+    let track_h = (rh * 0.42).clamp(5.0, 6.0);
     let ty = y + rh * 0.5;
     let track_y = ty - track_h * 0.5;
     let r = track_h * 0.5;
     let p = palette();
-    fill_rr(canvas, w, h, x, track_y, rw, track_h, r, p.border);
-    let fill_w = if lv > 0.005 {
-        (rw * lv).max(track_h).min(rw)
-    } else {
-        0.0
-    };
+    fill_rr_alpha(canvas, w, h, x, track_y, rw, track_h, r, p.foreground, 0.13);
+    let thumb_r = (track_h * 1.05).clamp(5.5, 6.5);
+    let tx = (x + thumb_r + (rw - thumb_r * 2.0).max(0.0) * lv)
+        .clamp(x + thumb_r, x + rw - thumb_r);
+    let fill_w = (tx - x).clamp(0.0, rw);
     if fill_w > 0.5 {
         fill_rr(canvas, w, h, x, track_y, fill_w, track_h, r, p.foreground);
     }
-    let thumb_r = (track_h * 1.15).clamp(5.0, 7.0);
-    let tx = (x + thumb_r + (rw - thumb_r * 2.0).max(0.0) * lv)
-        .clamp(x + thumb_r * 0.6, x + rw - thumb_r * 0.6);
-    disc(canvas, w, h, tx, ty, thumb_r, p.foreground);
+    disc_raw(canvas, w, h, tx, ty, thumb_r, p.foreground);
 }
 
 #[allow(clippy::too_many_arguments)]

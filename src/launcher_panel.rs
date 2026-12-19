@@ -429,20 +429,7 @@ fn draw_enter_keycap(canvas: &mut [u8], w: u32, h: u32, right_x: f32, cy: f32, s
     let kw = 22.0 * s;
     let kh = 18.0 * s;
     let left = right_x - kw;
-    ui::glass_card(
-        canvas,
-        w,
-        h,
-        left,
-        cy - kh * 0.5,
-        kw,
-        kh,
-        5.0 * s,
-        ui::SURF2_TOP,
-        ui::SURF1_BOT,
-        ui::INK,
-        0.18,
-    );
+    let _ = kh;
     let gx = left + kw * 0.5;
     let t = 1.35 * s;
     let ink = ui::INK;
@@ -829,14 +816,15 @@ fn draw_footer(canvas: &mut [u8], w: u32, h: u32, font: &Font, description: &str
     );
     let cy = FOOTER_CY * s;
     let hint_st = ui::Style::new(ui::T_MICRO * s, ui::INK3);
-    let right = (ROW_X + ROW_W - 12.0) * s;
-    let rx = right - ui::text_mid_r(canvas, w, h, font, position, right, cy, hint_st);
+    let reg = ui::ui_regular();
+    let right = (ROW_X + ROW_W - 6.0) * s;
+    let rx = right - ui::text_mid_r(canvas, w, h, reg, position, right, cy, hint_st);
 
     // Left-aligned ellipsized description of the selected app.
-    let left_x = (ROW_X + 12.0) * s;
-    let max_desc_w = (rx - 12.0 * s - left_x).max(40.0);
-    let desc = ui::ellipsize(font, description, max_desc_w, hint_st);
-    ui::text_mid(canvas, w, h, font, &desc, left_x, cy, hint_st);
+    let left_x = (ROW_X + 6.0) * s;
+    let max_desc_w = (rx - 16.0 * s - left_x).max(40.0);
+    let desc = ui::ellipsize(reg, description, max_desc_w, hint_st);
+    ui::text_mid(canvas, w, h, reg, &desc, left_x, cy, hint_st);
 }
 
 // ---------------------------------------------------------------------------
