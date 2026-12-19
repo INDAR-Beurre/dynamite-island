@@ -10,7 +10,72 @@
 //! with `alpha = (0.5 - sdf).clamp(0, 1)`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
+
+use crate::theme_engine::ThemePalette;
+
+static ACTIVE_PALETTE: OnceLock<RwLock<ThemePalette>> = OnceLock::new();
+
+fn palette_slot() -> &'static RwLock<ThemePalette> {
+    ACTIVE_PALETTE.get_or_init(|| RwLock::new(ThemePalette::ocean_glass_fallback()))
+}
+
+/// Snapshot the live active semantic palette once per draw call.
+pub fn palette() -> ThemePalette {
+    palette_slot().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Update the live active semantic palette (Ocean Glass, manual theme, or Obsidian).
+pub fn set_palette(p: ThemePalette) {
+    *palette_slot().write().unwrap_or_else(|e| e.into_inner()) = p;
+}
+
+/// Live semantic color getters (prefer these in new/refined panel code).
+pub fn bg() -> [u8; 3] { palette().background }
+pub fn surf0() -> [u8; 3] { palette().well() }
+pub fn surf1() -> [u8; 3] { palette().surface }
+pub fn surf2() -> [u8; 3] { palette().surface_elevated }
+pub fn ink() -> [u8; 3] { palette().foreground }
+pub fn ink2() -> [u8; 3] { palette().ink2() }
+pub fn ink3() -> [u8; 3] { palette().foreground_muted }
+pub fn ink4() -> [u8; 3] { palette().ink4() }
+pub fn primary() -> [u8; 3] { palette().primary }
+pub fn secondary() -> [u8; 3] { palette().secondary }
+pub fn accent() -> [u8; 3] { palette().accent }
+pub fn on_accent() -> [u8; 3] { palette().on_accent }
+pub fn accent_wash() -> [u8; 3] { palette().selection }
+pub fn border() -> [u8; 3] { palette().border }
+pub fn border_active() -> [u8; 3] { palette().border_active }
+pub fn selection() -> [u8; 3] { palette().selection }
+pub fn green() -> [u8; 3] { palette().success }
+pub fn amber() -> [u8; 3] { palette().warning }
+pub fn red() -> [u8; 3] { palette().error }
+pub fn shadow() -> [u8; 3] { palette().shadow }
+
+/// Map legacy monochrome sentinel constants to the active semantic palette.
+/// Identity when `p.is_obsidian` is true, so classic solid black stays exact.
+#[inline]
+pub fn resolve_rgb(rgb: [u8; 3], p: &ThemePalette) -> [u8; 3] {
+    if p.is_obsidian {
+        return rgb;
+    }
+    match rgb {
+        [0, 0, 0] => p.background,
+        [16, 16, 16] => p.well(),
+        [18, 18, 18] => p.surface,
+        [26, 26, 26] => p.selection,
+        [28, 28, 28] => p.surface_elevated,
+        [34, 34, 34] => p.border,
+        [44, 44, 44] => p.border,
+        [245, 245, 245] => p.foreground,
+        [195, 195, 195] => p.ink2(),
+        [153, 153, 153] => p.foreground_muted,
+        [92, 92, 92] => p.ink4(),
+        [255, 255, 255] => p.foreground,
+        [235, 235, 235] => p.success,
+        _ => rgb,
+    }
+}
 
 /// Specular sweep position during a morph (0..1 across the capsule, NaN
 /// when idle).
@@ -122,10 +187,18 @@ pub fn edge_pass(canvas: &mut [u8], i: usize, d: f32, y: f32, h: f32, cov: f32) 
     if ea <= 0.0 {
         return;
     }
+    let p = palette();
+    let edge_rgb = if p.is_obsidian {
+        EDGE_LIGHT
+    } else {
+        [p.border[0] as f32, p.border[1] as f32, p.border[2] as f32]
+    };
+    let alpha_mul = if p.is_obsidian { 1.0 } else { p.border_alpha };
+    let ea = ea * alpha_mul;
     let k = ea * cov;
     for c in 0..3 {
         let v = canvas[i + c] as f32;
-        canvas[i + c] = (v * (1.0 - ea) + EDGE_LIGHT[2 - c] * k).clamp(0.0, 255.0) as u8;
+        canvas[i + c] = (v * (1.0 - ea) + edge_rgb[2 - c] * k).clamp(0.0, 255.0) as u8;
     }
 }
 
@@ -190,6 +263,14 @@ pub fn material(canvas: &mut [u8], w: u32, h: u32, radius: f32, s: f32) {
     }
     let (wf, hf) = (w as f32 / s, h as f32 / s);
     let _ = sweep_now();
+    // Snapshot palette once per capsule frame (zero lock overhead per pixel).
+    let p = palette();
+    let edge_rgb = if p.is_obsidian {
+        EDGE_LIGHT
+    } else {
+        [p.border[0] as f32, p.border[1] as f32, p.border[2] as f32]
+    };
+    let alpha_mul = if p.is_obsidian { 1.0 } else { p.border_alpha };
     for y in 0..h {
         let ly = (y as f32 + 0.5) / s;
         for x in 0..w {
@@ -203,8 +284,16 @@ pub fn material(canvas: &mut [u8], w: u32, h: u32, radius: f32, s: f32) {
             if d > 0.25 || d < -1.2 {
                 continue;
             }
+            let ea = edge_alpha(d, ly, hf) * alpha_mul;
+            if ea <= 0.0 {
+                continue;
+            }
             let cov = a_byte as f32 / 255.0;
-            edge_pass(canvas, i, d, ly, hf, cov);
+            let k = ea * cov;
+            for c in 0..3 {
+                let v = canvas[i + c] as f32;
+                canvas[i + c] = (v * (1.0 - ea) + edge_rgb[2 - c] * k).clamp(0.0, 255.0) as u8;
+            }
         }
     }
 }
@@ -212,14 +301,18 @@ pub fn material(canvas: &mut [u8], w: u32, h: u32, radius: f32, s: f32) {
 /// Fill an entire panel canvas with pure flat solid black `#000000` (zero gradient).
 pub fn obsidian_capsule(canvas: &mut [u8], w: u32, h: u32, radius: f32) {
     let (wf, hf) = (w as f32, h as f32);
+    let p = palette();
+    let bg = p.background;
+    let surf_a = if h <= 36 { p.pill_alpha } else { p.panel_alpha };
     for y in 0..h {
         for x in 0..w {
             let d = sdf(x as f32 + 0.5, y as f32 + 0.5, wf, hf, radius);
-            let a = (0.5 - d).clamp(0.0, 1.0);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            let a = cov * surf_a;
             let i = ((y * w + x) * 4) as usize;
-            canvas[i] = 0;
-            canvas[i + 1] = 0;
-            canvas[i + 2] = 0;
+            canvas[i] = (bg[2] as f32 * a).round() as u8;
+            canvas[i + 1] = (bg[1] as f32 * a).round() as u8;
+            canvas[i + 2] = (bg[0] as f32 * a).round() as u8;
             canvas[i + 3] = if a <= 0.0 { 0 } else { (a * 255.0).round() as u8 };
         }
     }
@@ -443,6 +536,8 @@ fn draw_at(
         Align::Right => anchor - l.width,
     };
     let baseline = y + l.ascent;
+    let p = palette();
+    let fg = resolve_rgb(st.color, &p);
     for (i, (m, cov)) in l.glyphs.iter().enumerate() {
         let gx0 = (pen + m.xmin as f32).round() as i32;
         let gy0 = (baseline - m.ymin as f32 - m.height as f32).round() as i32;
@@ -460,8 +555,13 @@ fn draw_at(
                 // BGRA canvas, RGB Style.color -> channel 2 - ch.
                 for ch in 0..3 {
                     let dst = canvas[idx + ch] as f32;
-                    let src = st.color[2 - ch] as f32;
+                    let src = fg[2 - ch] as f32;
                     canvas[idx + ch] = (src * c + dst * (1.0 - c)).clamp(0.0, 255.0) as u8;
+                }
+                let da = canvas[idx + 3] as f32 / 255.0;
+                let oa = c + da * (1.0 - c);
+                canvas[idx + 3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+                if false {
                 }
             }
         }
@@ -488,7 +588,8 @@ pub fn blend_px(canvas: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgb: [u8; 3],
         let dst = canvas[i + k] as f32;
         canvas[i + k] = (rgb[2 - k] as f32 * c + dst * (1.0 - c)) as u8;
     }
-    canvas[i + 3] = 255;
+    let da = canvas[i + 3] as f32 / 255.0;
+    canvas[i + 3] = ((c + da * (1.0 - c)) * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
 fn blend(canvas: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgb: [u8; 3], cov: f32) {
@@ -507,6 +608,8 @@ pub fn fill_rr(
     radius: f32,
     rgb: [u8; 3],
 ) {
+    let p = palette();
+    let rgb = resolve_rgb(rgb, &p);
     let x0 = (x - 1.0).floor() as i32;
     let x1 = (x + rw + 1.0).ceil() as i32;
     let y0 = (y - 1.0).floor() as i32;
@@ -536,6 +639,8 @@ pub fn fill_rr_alpha(
     if alpha <= 0.0 {
         return;
     }
+    let p = palette();
+    let rgb = resolve_rgb(rgb, &p);
     let x0 = (x - 1.0).floor() as i32;
     let x1 = (x + rw + 1.0).ceil() as i32;
     let y0 = (y - 1.0).floor() as i32;
@@ -601,6 +706,8 @@ pub fn stroke_rr(
     if alpha <= 0.0 || stroke_w <= 0.0 {
         return;
     }
+    let p = palette();
+    let rgb = resolve_rgb(rgb, &p);
     let x0 = (x - 1.0).floor() as i32;
     let x1 = (x + rw + 1.0).ceil() as i32;
     let y0 = (y - 1.0).floor() as i32;
@@ -665,7 +772,8 @@ pub fn accent_card(
     ch: f32,
     radius: f32,
 ) {
-    fill_rr(canvas, w, h, x, y, cw, ch, radius, ACCENT_WASH);
+    let p = palette();
+    fill_rr(canvas, w, h, x, y, cw, ch, radius, p.selection);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -680,9 +788,11 @@ pub fn recessed_well(
     radius: f32,
     focused: bool,
 ) {
-    fill_rr(canvas, w, h, x, y, cw, ch, radius, SURF0);
+    let p = palette();
+    fill_rr(canvas, w, h, x, y, cw, ch, radius, p.well());
     if focused {
-        stroke_rr(canvas, w, h, x, y, cw, ch, radius, 1.0, ACCENT, 0.18);
+        let a = if p.is_obsidian { 0.18 } else { 0.16 };
+        stroke_rr(canvas, w, h, x, y, cw, ch, radius, 1.0, p.foreground_muted, a);
     }
 }
 
@@ -719,19 +829,20 @@ pub fn slider_bar(
     let ty = y + rh * 0.5;
     let track_y = ty - track_h * 0.5;
     let r = track_h * 0.5;
-    fill_rr(canvas, w, h, x, track_y, rw, track_h, r, [34, 34, 34]);
+    let p = palette();
+    fill_rr(canvas, w, h, x, track_y, rw, track_h, r, p.border);
     let fill_w = if lv > 0.005 {
         (rw * lv).max(track_h).min(rw)
     } else {
         0.0
     };
     if fill_w > 0.5 {
-        fill_rr(canvas, w, h, x, track_y, fill_w, track_h, r, ACCENT);
+        fill_rr(canvas, w, h, x, track_y, fill_w, track_h, r, p.foreground);
     }
     let thumb_r = (track_h * 1.15).clamp(5.0, 7.0);
     let tx = (x + thumb_r + (rw - thumb_r * 2.0).max(0.0) * lv)
         .clamp(x + thumb_r * 0.6, x + rw - thumb_r * 0.6);
-    disc(canvas, w, h, tx, ty, thumb_r, ACCENT);
+    disc(canvas, w, h, tx, ty, thumb_r, p.foreground);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -788,7 +899,25 @@ pub fn badge_r(
 pub fn rule(_canvas: &mut [u8], _w: u32, _h: u32, _x: f32, _y: f32, _len: f32, _alpha: f32) {}
 
 /// Filled circle.
+/// Filled circle with exact unmapped RGB (for true color swatches).
+pub fn disc_raw(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, rgb: [u8; 3]) {
+    let x0 = (cx - r - 1.0).floor() as i32;
+    let x1 = (cx + r + 1.0).ceil() as i32;
+    let y0 = (cy - r - 1.0).floor() as i32;
+    let y1 = (cy + r + 1.0).ceil() as i32;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let dx = px as f32 + 0.5 - cx;
+            let dy = py as f32 + 0.5 - cy;
+            let d = (dx * dx + dy * dy).sqrt() - r;
+            blend(canvas, w, h, px, py, rgb, (0.5 - d).clamp(0.0, 1.0));
+        }
+    }
+}
+
 pub fn disc(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, rgb: [u8; 3]) {
+    let p = palette();
+    let rgb = resolve_rgb(rgb, &p);
     let x0 = (cx - r - 1.0).floor() as i32;
     let x1 = (cx + r + 1.0).ceil() as i32;
     let y0 = (cy - r - 1.0).floor() as i32;
@@ -912,6 +1041,8 @@ pub fn icon(
         .horizontal_line_metrics(px)
         .map(|lm| lm.ascent - lm.descent)
         .unwrap_or(px);
+    let p = palette();
+    let rgb = resolve_rgb(rgb, &p);
     let gx0 = (cx - m.advance_width * 0.5 + m.xmin as f32).round() as i32;
     let gy0 = (cy - lh * 0.5 + (lh - (m.ymin as f32 + m.height as f32))).round() as i32;
     for gy in 0..m.height as i32 {
@@ -929,7 +1060,8 @@ pub fn icon(
                 let dst = canvas[i + k] as f32;
                 canvas[i + k] = (rgb[2 - k] as f32 * c + dst * (1.0 - c)) as u8;
             }
-            canvas[i + 3] = 255;
+            let da = canvas[i + 3] as f32 / 255.0;
+            canvas[i + 3] = ((c + da * (1.0 - c)) * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 }

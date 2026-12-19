@@ -1032,6 +1032,7 @@ fn scan_desktop_apps() -> Vec<DesktopApp> {
     }
     let mut out: Vec<DesktopApp> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
+    let mut seen_files: Vec<std::ffi::OsString> = Vec::new();
     for dir in dirs {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         let mut paths: Vec<PathBuf> = rd
@@ -1040,6 +1041,12 @@ fn scan_desktop_apps() -> Vec<DesktopApp> {
             .collect();
         paths.sort();
         for path in paths {
+            if let Some(fname) = path.file_name() {
+                if seen_files.iter().any(|f| f == fname) {
+                    continue;
+                }
+                seen_files.push(fname.to_os_string());
+            }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let mut in_entry = false;
             let mut name: Option<String> = None;

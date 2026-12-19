@@ -644,7 +644,7 @@ pub fn draw_calendar_panel_with_offset(
         for (col_idx, cell) in row.iter().enumerate() {
             let is_today = show_today && row_idx == today_row && col_idx == today_col;
             let (colour, px, off) = if is_today {
-                (ui::ON_ACCENT, DATE_PX * s, dy_off)
+                (ui::on_accent(), DATE_PX * s, dy_off)
             } else if !cell.in_month {
                 (ui::INK4, OVERFLOW_PX * s, dy_off_overflow)
             } else if col_idx >= 5 {

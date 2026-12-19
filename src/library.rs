@@ -367,10 +367,146 @@ pub fn accent_for_theme(name: &str) -> (u8, u8, u8) {
 /// Apply the fixed island accent (startup / `reload`). The config
 /// theme is still read (empty resolves to "anime") so the selected
 /// theme persists, but it no longer affects the accent colour.
+/// Streaming byte-equality check (64 KB buffers; avoids loading two full
+/// 4K wallpapers into RAM on every wallpaper switch).
+fn files_identical(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut fa = std::fs::File::open(a)?;
+    let mut fb = std::fs::File::open(b)?;
+    if fa.metadata()?.len() != fb.metadata()?.len() {
+        return Ok(false);
+    }
+    let mut ba = [0u8; 65_536];
+    let mut bb = [0u8; 65_536];
+    loop {
+        let na = fa.read(&mut ba)?;
+        let nb = fb.read(&mut bb)?;
+        if na != nb || ba[..na] != bb[..nb] {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+/// Build the resolved semantic `ThemePalette` for a theme name
+/// (`"auto"`, `"obsidian"`, or any theme in `themes.json`), applying an
+/// optional user `accent_override`.
+pub fn resolve_palette(theme_name: &str, wallpaper_file: &str, accent_override: &str) -> crate::theme_engine::ThemePalette {
+    let mut p = match theme_name {
+        "auto" | "ocean-glass" => {
+            let wp_path = wallpaper_png_path();
+            let stem = wallpaper_file
+                .rsplit_once('.')
+                .map(|(s, _)| s)
+                .unwrap_or(wallpaper_file);
+            let thumb = if !stem.is_empty() {
+                thumb_rgba(stem, 154)
+            } else {
+                None
+            };
+            let thumb_ref = thumb.as_deref().map(|v| (v, 154usize, 96usize));
+            crate::theme_engine::extract_for_wallpaper(&wp_path, thumb_ref, "auto")
+        }
+        "obsidian" | "solid-black" => crate::theme_engine::ThemePalette::obsidian_black(),
+        other => {
+            if let Some(m) = manifest() {
+                if let Some(t) = m.theme(other) {
+                    crate::theme_engine::from_theme_dots(&t.name, &t.palette)
+                } else {
+                    crate::theme_engine::ThemePalette::ocean_glass_fallback()
+                }
+            } else {
+                crate::theme_engine::ThemePalette::ocean_glass_fallback()
+            }
+        }
+    };
+    if let Some(ov) = crate::theme_engine::parse_hex(accent_override) {
+        p = p.with_accent_override(ov);
+    }
+    p
+}
+
+/// Resolve & install the active palette from `config.conf` without spawning
+/// external sync commands (called on startup / reload).
 pub fn refresh_accent_from_config() {
-    let theme = crate::cfg().theme.clone();
-    let theme = if theme.is_empty() { "anime" } else { theme.as_str() };
-    set_theme_accent(accent_for_theme(theme));
+    let c = crate::cfg();
+    let theme = if c.theme.is_empty() { "auto" } else { c.theme.as_str() };
+    let p = resolve_palette(theme, &c.wallpaper, &c.accent_override);
+    set_theme_accent((p.accent[0], p.accent[1], p.accent[2]));
+    crate::design::set_palette(p);
+}
+
+/// Spawn a one-shot background thread to sync the palette to MangoWM, foot,
+/// fuzzel, swaync, and GTK CSS (zero persistent watchers).
+pub fn sync_palette_async(p: crate::theme_engine::ThemePalette) {
+    std::thread::spawn(move || {
+        let rep = crate::theme_sync::sync_palette(&p);
+        if !rep.errors.is_empty() {
+            eprintln!("dynamite-rust: theme_sync errors: {:?}", rep.errors);
+        } else {
+            eprintln!(
+                "dynamite-rust: theme_sync ok ({}) updated={} reloaded={}",
+                p.name,
+                rep.updated.len(),
+                rep.reloaded.join(",")
+            );
+        }
+    });
+}
+
+/// Preset accent overrides (Ocean Glass warm peach, seafoam, slate blue, sage, rose, clear).
+pub const ACCENT_PRESETS: [(&str, &str); 6] = [
+    ("Auto", ""),
+    ("Sand", "#E9C9A5"),
+    ("Seafoam", "#83ADC2"),
+    ("Sage", "#94BFA4"),
+    ("Amber", "#E6BC83"),
+    ("Rose", "#D98F91"),
+];
+
+pub fn set_accent_override(hex: &str) -> Result<crate::theme_engine::ThemePalette, String> {
+    let clean = hex.trim();
+    if !clean.is_empty() && crate::theme_engine::parse_hex(clean).is_none() {
+        return Err(format!("invalid hex color: {clean}"));
+    }
+    let _ = save_config_keys(&[("accent_override", clean)]);
+    let c = crate::cfg();
+    let theme = if c.theme.is_empty() { "auto" } else { c.theme.as_str() };
+    let p = resolve_palette(theme, &c.wallpaper, clean);
+    set_theme_accent((p.accent[0], p.accent[1], p.accent[2]));
+    crate::design::set_palette(p.clone());
+    sync_palette_async(p.clone());
+    Ok(p)
+}
+
+pub fn cycle_accent_override() -> crate::theme_engine::ThemePalette {
+    let cur = crate::cfg().accent_override;
+    let idx = ACCENT_PRESETS
+        .iter()
+        .position(|(_, h)| h.eq_ignore_ascii_case(cur.trim()))
+        .unwrap_or(0);
+    let next = ACCENT_PRESETS[(idx + 1) % ACCENT_PRESETS.len()].1;
+    set_accent_override(next).unwrap_or_else(|_| crate::design::palette())
+}
+
+pub fn restore_previous_theme() -> Result<String, String> {
+    let prev = crate::cfg().prev_theme;
+    if prev.is_empty() {
+        return Err("no previous theme recorded".to_string());
+    }
+    let cur = crate::cfg().theme;
+    let _ = save_config_keys(&[("theme", prev.as_str()), ("prev_theme", cur.as_str())]);
+    let c = crate::cfg();
+    let p = resolve_palette(&prev, &c.wallpaper, &c.accent_override);
+    set_theme_accent((p.accent[0], p.accent[1], p.accent[2]));
+    crate::design::set_palette(p.clone());
+    std::thread::spawn(move || {
+        let _ = crate::theme_sync::restore_previous();
+        let _ = crate::theme_sync::sync_palette(&p);
+    });
+    Ok(prev)
 }
 
 // ---------------------------------------------------------------------------
@@ -509,8 +645,9 @@ pub fn save_config_keys(pairs: &[(&str, &str)]) -> std::io::Result<()> {
 fn restart_swaybg() {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let png = home.join(".config/mango/wallpaper/wallpaper.png");
+    // Spawn new swaybg first, settle briefly, then kill old PIDs (zero black flash).
     let cmd = format!(
-        "pkill -x swaybg; sleep 0.3; exec swaybg -i {} -m fill",
+        "OLD=$(pidof swaybg 2>/dev/null || true); setsid swaybg -i {} -m fill >/dev/null 2>&1 & sleep 0.2; [ -n \"$OLD\" ] && kill $OLD >/dev/null 2>&1 || true",
         png.display()
     );
     let _ = std::process::Command::new("sh")
@@ -563,30 +700,47 @@ pub fn apply_wallpaper(filename: &str) -> Result<String, String> {
     // iter89 F3: verify the renamed file is byte-identical before
     // touching config or restarting swaybg; on failure leave config
     // untouched and report like the missing-file error.
-    let same = std::fs::read(&dst)
-        .map_err(|e| format!("verify read failed: {e}"))?
-        == std::fs::read(&src).map_err(|e| format!("verify read failed: {e}"))?;
+    let same = files_identical(&dst, &src)
+        .map_err(|e| format!("verify read failed: {e}"))?;
     if !same {
         return Err("post-copy verify mismatch".to_string());
     }
+    let cur_cfg = crate::cfg();
+    let keep_auto = cur_cfg.theme.is_empty() || cur_cfg.theme == "auto" || cur_cfg.theme == "ocean-glass";
+    let next_theme = if keep_auto { "auto" } else { theme.as_str() };
     // iter89 F2: strict order — rename, then config, then restart.
-    let _ = save_config_keys(&[("wallpaper", filename), ("theme", theme.as_str())]);
+    let _ = save_config_keys(&[("wallpaper", filename), ("theme", next_theme)]);
     restart_swaybg();
-    set_theme_accent(accent_for_theme(&theme));
-    Ok(theme)
+    let p = resolve_palette(next_theme, filename, &cur_cfg.accent_override);
+    set_theme_accent((p.accent[0], p.accent[1], p.accent[2]));
+    crate::design::set_palette(p.clone());
+    sync_palette_async(p);
+    Ok(next_theme.to_string())
 }
 
 /// Apply theme `name` for real: set the fixed island accent
 /// ([`ISLAND_ACCENT`]) and persist `theme=`. Does NOT change the
 /// wallpaper.
 pub fn apply_theme(name: &str) -> Result<(u8, u8, u8), String> {
-    let m = manifest().ok_or_else(|| "library manifest not loaded".to_string())?;
-    if m.theme(name).is_none() {
-        return Err(format!("{name} is not in the library"));
+    let is_special = matches!(name, "auto" | "ocean-glass" | "obsidian" | "solid-black");
+    if !is_special {
+        let m = manifest().ok_or_else(|| "library manifest not loaded".to_string())?;
+        if m.theme(name).is_none() {
+            return Err(format!("{name} is not in the library"));
+        }
     }
-    let accent = accent_for_theme(name);
+    let cur_cfg = crate::cfg();
+    let prev = if cur_cfg.theme.is_empty() { "auto" } else { cur_cfg.theme.as_str() };
+    if prev != name {
+        let _ = save_config_keys(&[("prev_theme", prev), ("theme", name)]);
+    } else {
+        let _ = save_config_keys(&[("theme", name)]);
+    }
+    let p = resolve_palette(name, &cur_cfg.wallpaper, &cur_cfg.accent_override);
+    let accent = (p.accent[0], p.accent[1], p.accent[2]);
     set_theme_accent(accent);
-    let _ = save_config_keys(&[("theme", name)]);
+    crate::design::set_palette(p.clone());
+    sync_palette_async(p);
     Ok(accent)
 }
 

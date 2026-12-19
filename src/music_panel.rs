@@ -1911,7 +1911,7 @@ pub fn draw_music_panel(
                 cx * s,
                 CTRL_CY * s,
                 s,
-                ui::ON_ACCENT,
+                ui::on_accent(),
             );
         } else {
             // Pure minimal: borderless side transport glyphs on plain black.

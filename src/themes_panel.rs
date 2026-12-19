@@ -84,6 +84,32 @@ const ROW_DOT_R: f32 = 4.6;
 const FOOTER_RULE_Y: f32 = 352.0;
 const FOOTER_CY: f32 = 348.5;
 
+/// Header quick controls (right of title, left of count badge).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeControl {
+    Auto,
+    Accent,
+    Undo,
+}
+
+pub const CTRL_AUTO: (f32, f32, f32, f32) = (324.0, 17.0, 56.0, 22.0);
+pub const CTRL_ACCENT: (f32, f32, f32, f32) = (386.0, 17.0, 62.0, 22.0);
+pub const CTRL_UNDO: (f32, f32, f32, f32) = (454.0, 17.0, 54.0, 22.0);
+
+/// Hit-test the Themes header action pills.
+pub fn hit_control(px: f32, py: f32) -> Option<ThemeControl> {
+    let inside = |r: (f32, f32, f32, f32)| px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3;
+    if inside(CTRL_AUTO) {
+        Some(ThemeControl::Auto)
+    } else if inside(CTRL_ACCENT) {
+        Some(ThemeControl::Accent)
+    } else if inside(CTRL_UNDO) {
+        Some(ThemeControl::Undo)
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Themes — compiled-in fallback palette definitions (6 dots per theme).
 // ---------------------------------------------------------------------------
@@ -362,10 +388,8 @@ fn draw_palette_dots(
     r: f32,
     dots: &[(u8, u8, u8); 6],
 ) {
-    let ring_r = r + 1.5;
     for (cx, &(dr, dg, db)) in xs.iter().zip(dots.iter()) {
-        ui::disc(canvas, w, h, *cx, cy, ring_r, ui::SURF0);
-        ui::disc(canvas, w, h, *cx, cy, r, [dr, dg, db]);
+        ui::disc_raw(canvas, w, h, *cx, cy, r, [dr, dg, db]);
     }
 }
 
@@ -388,6 +412,31 @@ fn draw_header_and_search(
         HEADER_CY,
         ui::Style::new(ui::T_TITLE, ui::INK),
     );
+    let active_p = ui::palette();
+    let is_auto = active_p.source == crate::theme_engine::ThemeSource::AutoWallpaper;
+    let cur_cfg = crate::cfg();
+    let has_undo = !cur_cfg.prev_theme.is_empty();
+    let accent_hex = cur_cfg.accent_override.trim();
+
+    // Quiet text controls in the header — zero pill/border spam.
+    let draw_ctrl = |canvas: &mut [u8], rect: (f32, f32, f32, f32), label: &str, active: bool, enabled: bool| {
+        let (rx, ry, rw, rh) = rect;
+        let fg = if active {
+            active_p.foreground
+        } else if enabled {
+            active_p.foreground_muted
+        } else {
+            active_p.ink4()
+        };
+        ui::text_mid_c(canvas, w, h, font, label, rx + rw * 0.5, ry + rh * 0.5, ui::Style::new(ui::T_BODY, fg));
+        if active {
+            ui::fill_rr(canvas, w, h, rx + 14.0, ry + rh - 2.0, rw - 28.0, 1.5, 0.75, active_p.foreground);
+        }
+    };
+    draw_ctrl(canvas, CTRL_AUTO, "Auto", is_auto, true);
+    draw_ctrl(canvas, CTRL_ACCENT, if accent_hex.is_empty() { "Accent" } else { "Accent•" }, !accent_hex.is_empty(), true);
+    draw_ctrl(canvas, CTRL_UNDO, "Undo", false, has_undo);
+
     ui::badge_r(
         canvas,
         w,
@@ -484,11 +533,17 @@ fn draw_hero_card(
         0.18,
     );
 
-    let meta = if wallpaper_count == 1 {
+    let active_p = ui::palette();
+    let mode_tag = if name.eq_ignore_ascii_case("auto") || (active_p.source == crate::theme_engine::ThemeSource::AutoWallpaper && wallpaper_count == 0) {
+        "AUTO · WALLPAPER".to_string()
+    } else if name.eq_ignore_ascii_case("obsidian") {
+        "CLASSIC · SOLID BLACK".to_string()
+    } else if wallpaper_count == 1 {
         "Active · 1 wallpaper".to_string()
     } else {
         format!("Active · {wallpaper_count} wallpapers")
     };
+    let meta = mode_tag;
     ui::text_mid(
         canvas,
         w,
@@ -506,8 +561,15 @@ fn draw_hero_card(
     let shown_name = ui::ellipsize(font, name, max_name_w, name_st);
     ui::text_mid(canvas, w, h, font, &shown_name, HERO_LEFT_X, HERO_NAME_CY, name_st);
 
-    // 6 sculpted palette dots with crisp dark outer rings.
-    draw_palette_dots(canvas, w, h, &SEL_DOT_XS, SEL_DOT_CY, SEL_DOT_R, dots);
+    // 6 sculpted palette dots (live semantic swatches when auto/obsidian is focused).
+    let live_dots = if name.eq_ignore_ascii_case("auto") {
+        active_p.swatch_dots()
+    } else if name.eq_ignore_ascii_case("obsidian") {
+        crate::theme_engine::ThemePalette::obsidian_black().swatch_dots()
+    } else {
+        *dots
+    };
+    draw_palette_dots(canvas, w, h, &SEL_DOT_XS, SEL_DOT_CY, SEL_DOT_R, &live_dots);
 
     // Right: cleanly rounded wallpaper preview + 1 px specular glass frame.
     ui::fill_rr(

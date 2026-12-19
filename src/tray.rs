@@ -705,6 +705,23 @@ impl Watcher {
     }
 }
 
+/// Build a zbus blocking proxy without property-caching / PropertiesChanged
+/// match-rule subscriptions (prevents unbounded D-Bus signal & GetAll churn
+/// when short-lived proxies are constructed on every tray sweep).
+fn uncached_proxy<'a>(
+    conn: &'a Connection,
+    service: &'a str,
+    path: &'a str,
+    iface: &'a str,
+) -> zbus::Result<zbus::blocking::Proxy<'a>> {
+    zbus::blocking::proxy::Builder::new(conn)
+        .destination(service)?
+        .path(path)?
+        .interface(iface)?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+}
+
 /// Fetch one item's properties + icon and insert it into the
 /// snapshot. A fetch failure (item died mid-handshake, no such
 /// object) drops the registration silently — never a phantom icon.
@@ -714,7 +731,7 @@ fn register_item(
     path: &str,
     icon_cache: &mut HashMap<String, Option<Vec<u8>>>,
 ) {
-    let proxy = match zbus::blocking::Proxy::new(
+    let proxy = match uncached_proxy(
         conn,
         service,
         path,
@@ -799,7 +816,7 @@ fn call_item_method(conn: &Connection, service: &str, path: &str, method: &str) 
     let path = path.to_string();
     let method = method.to_string();
     run_cmd_guarded(conn, move |c| {
-        if let Ok(p) = zbus::blocking::Proxy::new(
+        if let Ok(p) = uncached_proxy(
             c,
             service.as_str(),
             path.as_str(),
@@ -822,7 +839,7 @@ fn handle_cmd(conn: &Connection, cmd: TrayCmd) {
             let service = service.clone();
             let path = path.clone();
             run_cmd_guarded(conn, move |c| {
-                if let Ok(p) = zbus::blocking::Proxy::new(
+                if let Ok(p) = uncached_proxy(
                     c,
                     service.as_str(),
                     path.as_str(),
@@ -837,7 +854,7 @@ fn handle_cmd(conn: &Connection, cmd: TrayCmd) {
             let service = service.clone();
             let menu_path = menu_path.clone();
             run_cmd_guarded(conn, move |c| {
-                if let Ok(p) = zbus::blocking::Proxy::new(
+                if let Ok(p) = uncached_proxy(
                     c,
                     service.as_str(),
                     menu_path.as_str(),
@@ -858,7 +875,7 @@ fn handle_cmd(conn: &Connection, cmd: TrayCmd) {
             let svc = service.clone();
             let mp = menu_path.clone();
             run_cmd_guarded(conn, move |c| {
-                if let Ok(p) = zbus::blocking::Proxy::new(
+                if let Ok(p) = uncached_proxy(
                     c,
                     svc.as_str(),
                     mp.as_str(),
@@ -912,7 +929,7 @@ fn tray_run(
         return Ok(());
     }
     eprintln!("dynamite-rust: tray host live (org.kde.StatusNotifierWatcher owned)");
-    let dbus = zbus::blocking::Proxy::new(
+    let dbus = uncached_proxy(
         &conn,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
@@ -962,7 +979,7 @@ fn tray_run(
         // A failed ListNames skips the sweep — an empty default
         // would wipe every live item (a transient bus error must
         // never look like "all items quit").
-        if last_sweep.elapsed() >= Duration::from_secs(1) {
+        if last_sweep.elapsed() >= Duration::from_secs(3) {
             last_sweep = std::time::Instant::now();
             let Ok(names): Result<Vec<String>, zbus::Error> =
                 dbus.call("ListNames", &())
@@ -984,7 +1001,7 @@ fn tray_run(
                 .collect();
             drop(st);
             for (service, path, old_icon_name) in services {
-                let Ok(p) = zbus::blocking::Proxy::new(
+                let Ok(p) = uncached_proxy(
                     &conn,
                     service.as_str(),
                     path.as_str(),

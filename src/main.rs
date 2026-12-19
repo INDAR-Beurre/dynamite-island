@@ -126,6 +126,8 @@ mod morph;
 mod music_panel;
 mod power_panel;
 mod selection; // iter39 a10: shared list-selection math (Launcher + Clipboard)
+mod theme_engine;
+mod theme_sync;
 mod themes_panel;
 mod wallpaper_panel;
 mod tray; // iter108: SNI tray host (StatusNotifierWatcher)
@@ -272,6 +274,8 @@ struct IslandConfig {
     /// theme name. Persisted by library::apply_wallpaper / apply_theme.
     wallpaper: String,
     theme: String,
+    accent_override: String,
+    prev_theme: String,
 }
 
 impl IslandConfig {
@@ -288,6 +292,8 @@ impl IslandConfig {
         hover_state: IslandState::ControlCenter,
         wallpaper: String::new(),
         theme: String::new(),
+        accent_override: String::new(),
+        prev_theme: String::new(),
     };
 }
 
@@ -370,6 +376,8 @@ fn parse_config(text: &str) -> IslandConfig {
             // to the live wallpaper.png's library entry / "anime".
             "wallpaper" => c.wallpaper = v.to_string(),
             "theme" => c.theme = v.to_string(),
+            "accent_override" => c.accent_override = v.to_string(),
+            "prev_theme" => c.prev_theme = v.to_string(),
             _ => {} // unknown key: the settings app owns it; ignore.
         }
     }
@@ -2006,6 +2014,7 @@ enum PressAction {
     /// iter36 a6b: themes row `i` (global library theme index) —
     /// applies that theme's accent for real.
     ThemeApply(usize),
+    ThemeControl(themes_panel::ThemeControl),
     /// iter36 a6b: power disc `i` (0 suspend, 1 logout, 2 lock,
     /// 3 reboot, 4 poweroff). Only Lock executes; the destructive
     /// four log their command (command-path verification only).
@@ -2254,6 +2263,9 @@ fn classify_press(
             if state == IslandState::Themes {
                 let (ox, oy) = panel_origin(state);
                 let (px, py) = (pos.0 as f32 - ox, pos.1 as f32 - oy);
+                if let Some(ctrl) = themes_panel::hit_control(px, py) {
+                    return PressAction::ThemeControl(ctrl);
+                }
                 for row in 0..5 {
                     let (rx, ry, rw, rh) = themes_panel::row_rect(row);
                     if px >= rx && px < rx + rw && py >= ry && py < ry + rh {
@@ -2734,9 +2746,15 @@ fn draw_panel_into(
         && state != IslandState::Launcher
         && state != IslandState::Lockscreen
     {
-        // Fake frost (iter29): blurred wallpaper under the flat fill.
-        // None => iter28 black fill (wallpaper unreadable).
-        let opaque = frost_alpha(state) >= 1.0;
+        // Ocean Glass live palette fill: deep navy @ 86% (pill) / 90% (panel)
+        // in translucent mode, exact solid #000000 in Obsidian mode.
+        let pal = design::palette();
+        let surf_alpha = match state {
+            IslandState::Collapsed | IslandState::Dictation | IslandState::Lock => pal.pill_alpha,
+            IslandState::Lockscreen => 1.0,
+            _ => pal.panel_alpha,
+        };
+        let opaque = pal.is_obsidian || frost_alpha(state) >= 1.0;
         let bg = if opaque { None } else { wallpaper_blur::ensure_loaded() };
         // iter101 (Option 2): live-backdrop frost — the blurred LIVE
         // compositor backdrop behind this panel, frozen at open (see
@@ -2819,10 +2837,19 @@ fn draw_panel_into(
                 // write: p[2]->B, p[1]->G, p[0]->R. The old straight
                 // write flipped R/B, so a blue-sky wallpaper displayed
                 // warm. Same fix as controlcenter_panel.rs iter91.
-                canvas[i] = p[2]; // B
-                canvas[i + 1] = p[1]; // G
-                canvas[i + 2] = p[0]; // R
-                canvas[i + 3] = p[3]; // A
+                let _ = p;
+                if pal.is_obsidian {
+                    canvas[i] = 0;
+                    canvas[i + 1] = 0;
+                    canvas[i + 2] = 0;
+                    canvas[i + 3] = (a * 255.0).round() as u8;
+                } else {
+                    let eff_a = a * surf_alpha;
+                    canvas[i] = (pal.background[2] as f32 * eff_a).round() as u8;
+                    canvas[i + 1] = (pal.background[1] as f32 * eff_a).round() as u8;
+                    canvas[i + 2] = (pal.background[0] as f32 * eff_a).round() as u8;
+                    canvas[i + 3] = (eff_a * 255.0).round() as u8;
+                }
             }
         }
     }
@@ -4402,15 +4429,19 @@ fn draw_morph_frame(
                 continue;
             }
             let i = (row + x as usize) * 4;
-            canvas[i] = 0;
-            canvas[i + 1] = 0;
-            canvas[i + 2] = 0;
-            // Flat-fill base (iter31; iter85 opaque fallback): the
-            // settled panels are opaque now (see frost_fill_px), so the
-            // morph capsule no-blur base must be opaque too - a
-            // translucent base would snap to opaque at morph end.
-            // (The blur branch below overwrites all four channels.)
-            canvas[i + 3] = (a * 255.0) as u8;
+            let mp = design::palette();
+            if mp.is_obsidian {
+                canvas[i] = 0;
+                canvas[i + 1] = 0;
+                canvas[i + 2] = 0;
+                canvas[i + 3] = (a * 255.0) as u8;
+            } else {
+                let ma = a * mp.panel_alpha;
+                canvas[i] = (mp.background[2] as f32 * ma).round() as u8;
+                canvas[i + 1] = (mp.background[1] as f32 * ma).round() as u8;
+                canvas[i + 2] = (mp.background[0] as f32 * ma).round() as u8;
+                canvas[i + 3] = (ma * 255.0).round() as u8;
+            }
             // Fake frost (iter29): blurred wallpaper under the
             // interpolated flat fill replaces the black base.
             if use_frost && (morph_live.is_some() || morph_bg.is_some()) {
@@ -7624,6 +7655,27 @@ impl PointerHandler for Island {
                         PressAction::ThemeApply(i) => {
                             self.apply_theme(i);
                         }
+                        PressAction::ThemeControl(ctrl) => {
+                            match ctrl {
+                                themes_panel::ThemeControl::Auto => {
+                                    let cur = cfg().theme;
+                                    let target = if cur.is_empty() || cur == "auto" || cur == "ocean-glass" {
+                                        "obsidian"
+                                    } else {
+                                        "auto"
+                                    };
+                                    let _ = library::apply_theme(target);
+                                }
+                                themes_panel::ThemeControl::Accent => {
+                                    let _ = library::cycle_accent_override();
+                                }
+                                themes_panel::ThemeControl::Undo => {
+                                    let _ = library::restore_previous_theme();
+                                }
+                            }
+                            load_config();
+                            self.draw_if_ready();
+                        }
                         PressAction::PowerButton(i) => {
                             // iter36 a6b: only Lock executes. The other
                             // four are destructive: log the exact command
@@ -7990,6 +8042,20 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
         let word = args[1].as_str();
+        let msg = if args.len() > 2 && (word == "theme" || word == "accent") {
+            Some(format!("{word}:{}", args[2]))
+        } else {
+            None
+        };
+        if let Some(m) = msg {
+            match send_command(&m) {
+                Ok(()) => return,
+                Err(e) => {
+                    eprintln!("dynamite-rust: could not reach daemon: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         if word == "quit"
             || word == "lockscreen"
             || word == "unlock"
@@ -7999,6 +8065,8 @@ fn main() {
             || IslandState::from_word(word).is_some()
             || word == "clock"
             || word == "reload"
+            || word == "theme-restore"
+            || word == "sync-theme"
         {
             match send_command(word) {
                 Ok(()) => return,
@@ -8015,6 +8083,7 @@ fn main() {
     // Runtime config first: geometry below (margin, collapsed
     // size) and every later state change read it via cfg().
     load_config();
+    library::refresh_accent_from_config();
 
     // iter39: warm the clipboard cache off the hot path, so the
     // first Clipboard open shows history instead of the empty
@@ -8448,6 +8517,23 @@ fn main() {
                                 } else {
                                     state.begin_morph(&loop_handle_ctrl, IslandState::Collapsed);
                                 }
+                            } else if let Some(name) = word.strip_prefix("theme:") {
+                                let _ = library::apply_theme(name.trim());
+                                load_config();
+                                state.draw_if_ready();
+                            } else if let Some(hex) = word.strip_prefix("accent:") {
+                                let v = if hex.trim().eq_ignore_ascii_case("clear") { "" } else { hex.trim() };
+                                let _ = library::set_accent_override(v);
+                                load_config();
+                                state.draw_if_ready();
+                            } else if word == "theme-restore" {
+                                let _ = library::restore_previous_theme();
+                                load_config();
+                                state.draw_if_ready();
+                            } else if word == "sync-theme" {
+                                library::refresh_accent_from_config();
+                                library::sync_palette_async(design::palette());
+                                state.draw_if_ready();
                             } else if word == "reload" {
                                 // Settings-app contract: re-read
                                 // ~/.config/dynamite-rust/config.conf. Geometry
@@ -11589,4 +11675,136 @@ mod iter136_tests {
         crate::tray::set_snapshot_for_test(vec![]);
         set_tray_count(0);
     }
+
+    #[test]
+    fn ocean_glass_visual_dump() {
+        let Some(out_dir) = std::env::var_os("DYN_RENDER_DIR") else {
+            return;
+        };
+        let out_dir = std::path::PathBuf::from(out_dir);
+        std::fs::create_dir_all(&out_dir).expect("mkdir");
+
+        // Load real wallpaper (or fallback) and resize to 1504x1002 logical.
+        let wp_path = std::path::PathBuf::from(
+            std::env::var("HOME").unwrap_or_default(),
+        )
+        .join(".config/mango/wallpaper/wallpaper.png");
+        let (scr_w, scr_h) = (1504u32, 1002u32);
+        let wp_rgb = if wp_path.exists() {
+            crate::wallpaper_blur::decode_wallpaper_rgb(&wp_path, scr_w as usize, scr_h as usize)
+                .unwrap_or_else(|| vec![28u8; (scr_w * scr_h * 3) as usize])
+        } else {
+            vec![28u8; (scr_w * scr_h * 3) as usize]
+        };
+
+        // Extract and activate real Ocean Glass palette from the wallpaper.
+        let pal = crate::theme_engine::extract_from_rgb(&wp_rgb, scr_w as usize, scr_h as usize, 0, "auto");
+        crate::design::set_palette(pal.clone());
+        crate::library::set_theme_accent((pal.accent[0], pal.accent[1], pal.accent[2]));
+
+        let font = crate::ui_font();
+        let icon_font = load_icon_font();
+        let lock_data = crate::lockscreen::LockscreenData::video_defaults(scr_h);
+
+        let save_png = |path: &std::path::Path, w: u32, h: u32, rgba: &[u8]| {
+            let f = std::fs::File::create(path).expect("create png");
+            let mut enc = png::Encoder::new(f, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().expect("png hdr");
+            wr.write_image_data(rgba).expect("png data");
+        };
+
+        let composite_panel = |name: &str, state: IslandState, scale: u32| {
+            let (lw, lh) = state.size();
+            let (pw, ph) = (lw * scale, lh * scale);
+            let mut panel = vec![0u8; (pw * ph * 4) as usize];
+            draw_panel_into(
+                &mut panel,
+                pw,
+                ph,
+                state,
+                font,
+                icon_font.as_ref(),
+                &lock_data,
+                None,
+                ((scr_w as f32 - lw as f32) * 0.5, 13.0),
+                0,
+                0,
+                0,
+                false,
+            );
+            // Composite over cropped wallpaper region with modest padding.
+            let pad = 28u32 * scale;
+            let (cw, ch) = (pw + pad * 2, ph + pad * 2);
+            let mut out = vec![0u8; (cw * ch * 4) as usize];
+            let wx0 = ((scr_w as i32 - (cw / scale) as i32) / 2).max(0) as u32;
+            let wy0 = 0u32;
+            for y in 0..ch {
+                let wy = (wy0 + y / scale).min(scr_h - 1);
+                for x in 0..cw {
+                    let wx = (wx0 + x / scale).min(scr_w - 1);
+                    let wi = ((wy * scr_w + wx) * 3) as usize;
+                    let oi = ((y * cw + x) * 4) as usize;
+                    out[oi] = wp_rgb[wi];
+                    out[oi + 1] = wp_rgb[wi + 1];
+                    out[oi + 2] = wp_rgb[wi + 2];
+                    out[oi + 3] = 255;
+                }
+            }
+            // Alpha-over premultiplied BGRA panel onto straight RGBA out.
+            for y in 0..ph {
+                for x in 0..pw {
+                    let pi = ((y * pw + x) * 4) as usize;
+                    let oi = (((y + pad) * cw + (x + pad)) * 4) as usize;
+                    let pa = panel[pi + 3] as f32 / 255.0;
+                    let inv = 1.0 - pa;
+                    // panel is premultiplied BGRA
+                    let sr = panel[pi + 2] as f32;
+                    let sg = panel[pi + 1] as f32;
+                    let sb = panel[pi] as f32;
+                    out[oi] = (sr + out[oi] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out[oi + 1] = (sg + out[oi + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out[oi + 2] = (sb + out[oi + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out[oi + 3] = 255;
+                }
+            }
+            save_png(&out_dir.join(format!("{name}.png")), cw, ch, &out);
+        };
+
+        // Render collapsed + all 8 panels at 2x (crisp Retina visual review).
+        composite_panel("collapsed-2x", IslandState::Collapsed, 2);
+        composite_panel("music-2x", IslandState::Music, 1);
+        composite_panel("launcher-2x", IslandState::Launcher, 1);
+        composite_panel("controlcenter-2x", IslandState::ControlCenter, 1);
+        composite_panel("calendar-2x", IslandState::Calendar, 1);
+        composite_panel("wallpaper-2x", IslandState::Wallpaper, 1);
+        composite_panel("themes-2x", IslandState::Themes, 1);
+        composite_panel("power-2x", IslandState::Power, 1);
+        composite_panel("clipboard-2x", IslandState::Clipboard, 1);
+
+        // Also render collapsed on bright backdrop to verify contrast.
+        let mut bright_out = vec![0u8; (300 * 140 * 4) as usize];
+        for px in bright_out.chunks_exact_mut(4) {
+            px[0] = 228; px[1] = 232; px[2] = 236; px[3] = 255;
+        }
+        let (lw, lh) = IslandState::Collapsed.size();
+        let (pw, ph) = (lw * 2, lh * 2);
+        let mut panel = vec![0u8; (pw * ph * 4) as usize];
+        draw_panel_into(&mut panel, pw, ph, IslandState::Collapsed, font, icon_font.as_ref(), &lock_data, None, (0.0, 0.0), 0, 0, 0, false);
+        let (ox, oy) = ((300 - pw) / 2, (140 - ph) / 2);
+        for y in 0..ph {
+            for x in 0..pw {
+                let pi = ((y * pw + x) * 4) as usize;
+                let oi = (((y + oy) * 300 + (x + ox)) * 4) as usize;
+                let inv = 1.0 - panel[pi + 3] as f32 / 255.0;
+                bright_out[oi] = (panel[pi + 2] as f32 + bright_out[oi] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                bright_out[oi + 1] = (panel[pi + 1] as f32 + bright_out[oi + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                bright_out[oi + 2] = (panel[pi] as f32 + bright_out[oi + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                bright_out[oi + 3] = 255;
+            }
+        }
+        save_png(&out_dir.join("collapsed-bright.png"), 300, 140, &bright_out);
+    }
+
 }

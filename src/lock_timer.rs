@@ -315,15 +315,14 @@ pub fn draw_text_centred(
                 // same v to R/G/B — pure white was 66 blue counts too
                 // bright. The per-channel `max()` composite stays (known
                 // separate defect; invisible on the now-pure-black fill).
-                let v = [
-                    (c * CLOCK_INK[0] as f32) as u8,
-                    (c * CLOCK_INK[1] as f32) as u8,
-                    (c * CLOCK_INK[2] as f32) as u8,
-                ];
-                canvas[i] = canvas[i].max(v[0]);
-                canvas[i + 1] = canvas[i + 1].max(v[1]);
-                canvas[i + 2] = canvas[i + 2].max(v[2]);
-                canvas[i + 3] = 255;
+                let fg = crate::design::ink();
+                for ch in 0..3 {
+                    let src = fg[2 - ch] as f32;
+                    let dst = canvas[i + ch] as f32;
+                    canvas[i + ch] = (src * c + dst * (1.0 - c)).round().clamp(0.0, 255.0) as u8;
+                }
+                let da = canvas[i + 3] as f32 / 255.0;
+                canvas[i + 3] = ((c + da * (1.0 - c)) * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
         pen += m.advance_width;

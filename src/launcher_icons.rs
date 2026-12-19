@@ -350,6 +350,11 @@ pub const ICON_VSCODIUM: &[u8; ICON_BYTES] =
 
 /// Installed app (Waterfox) — /home/artix/.local/opt/waterfox/browser/chrome/icons/default/default128.png.
 /// sha256 4f76e00f8aad6ee8f94699e432f2129ed14b784561a66f1141d3b20bb6fff1b5 (opaque 265/576, saturated 257)
+/// Installed app (Discord / Vesktop) — /usr/share/icons/hicolor/scalable/apps/vesktop.svg.
+/// sha256 c9244ece798de05100ffb74b67ec6a4f64590bcb2b18df064c8b500bb600a097 (opaque 344/576)
+pub const ICON_DISCORD: &[u8; ICON_BYTES] =
+    include_bytes!("icons/discord.rgba");
+
 pub const ICON_WATERFOX: &[u8; ICON_BYTES] =
     include_bytes!("icons/waterfox.rgba");
 
@@ -404,6 +409,7 @@ pub fn icon_bytes_for(name: &str) -> Option<&'static [u8; ICON_BYTES]> {
         "Antigravity" => ICON_ANTIGRAVITY,
         "CMake" => ICON_CMAKE,
         "DeckCraft" => ICON_DECKCRAFT,
+        "Discord" | "Vesktop" => ICON_DISCORD,
         "Display Scaler" => ICON_DISPLAY_SCALER,
         "Dynamite Settings" => ICON_DYNAMITE_SETTINGS,
         "Foot" => ICON_FOOT,

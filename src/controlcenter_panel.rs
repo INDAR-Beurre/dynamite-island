@@ -2163,26 +2163,22 @@ pub fn cc_set_sound(level: f32) {
 
 // ---------------------------------------------------------------------------
 // Power levels: three buttons at the bottom of the CC panel.
-// profile + turbo + EPP must be set together: writing platform_profile
-// alone leaves energy_performance_preference at "power", so the CPU
-// stays clocked down even after the profile says "balanced".
+// TLP is the single owner of power settings (see /etc/tlp.d/01-surface.conf):
+// the buttons run `tlp power-saver|balanced|performance`, which applies
+// platform profile + EPP + turbo + PCIe ASPM + runtime PM + Wi-Fi + GPU
+// together. The previous raw sysfs writes (platform_profile / no_turbo /
+// EPP only) fought TLP and were clobbered on the next AC/BAT event, which
+// read as "stuck on power saver".
 // ---------------------------------------------------------------------------
-const POWER_LEVELS: [(&str, &str, &str, &str); 3] = [
-    ("Saver",       "low-power",   "1", "power"),
-    ("Balanced",    "balanced",    "0", "balance_performance"),
-    ("Performance", "performance", "0", "performance"),
+const POWER_LEVELS: [(&str, &str); 3] = [
+    ("Saver", "power-saver"),
+    ("Balanced", "balanced"),
+    ("Performance", "performance"),
 ];
 
 /// Non-255 while a level change is in flight: the UI shows the click
 /// immediately, then falls back to the real sysfs value.
 static POWER_PENDING: AtomicU8 = AtomicU8::new(u8::MAX);
-
-fn power_command(i: usize) -> String {
-    let (_, profile, turbo, epp) = POWER_LEVELS[i];
-    format!(
-        "printf {profile} > /sys/firmware/acpi/platform_profile; printf {turbo} > /sys/devices/system/cpu/intel_pstate/no_turbo; for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do printf {epp} > \"$f\"; done"
-    )
-}
 
 /// Current level: 0 Saver, 1 Balanced, 2 Performance. Reading one small
 /// sysfs file per frame is fine; no external command on the draw path.
@@ -2195,22 +2191,30 @@ pub fn live_power_level() -> u8 {
         Ok(s) => match s.trim() {
             "low-power" => 0,
             "performance" => 2,
+            // TLP Balanced maps to balanced-performance on this machine.
+            "balanced" | "balanced-performance" => 1,
             _ => 1,
         },
         Err(_) => 1,
     }
 }
 
-/// Apply a level as root. NOPASSWD sudo is configured on this machine;
-/// the command is built only from the constant table above (no user input).
+/// Apply a level via TLP as root. NOPASSWD sudo is configured on this
+/// machine; the profile name comes only from the constant table above
+/// (no user input). TLP apply takes longer than the usual 1.5 s command
+/// budget, so this call gets its own 10 s timeout off the draw path.
 pub fn cc_set_power_level(i: usize) {
     if i >= POWER_LEVELS.len() {
         return;
     }
-    let cmd = power_command(i);
+    let profile = POWER_LEVELS[i].1;
     POWER_PENDING.store(i as u8, Ordering::Relaxed);
     std::thread::spawn(move || {
-        let _ = run_cmd_timeout("sudo", &["-n", "sh", "-c", &cmd], CMD_TIMEOUT);
+        let _ = run_cmd_timeout(
+            "sudo",
+            &["-n", "tlp", profile],
+            std::time::Duration::from_secs(10),
+        );
         POWER_PENDING.store(u8::MAX, Ordering::Relaxed);
     });
 }
@@ -2939,11 +2943,11 @@ pub(crate) fn draw_battery_badge(
     design::recessed_well(canvas, w, h, bx, by, bw, bh, bh * 0.5, false);
 
     let fill_rgb = if pct <= 20 {
-        design::RED
+        design::red()
     } else if pct <= 50 {
-        design::AMBER
+        design::amber()
     } else {
-        design::GREEN
+        design::green()
     };
 
     let ix = bx + pad_l;
@@ -3847,7 +3851,7 @@ pub fn draw_controlcenter_panel(
                 disc_d * s,
                 disc_r * s,
             );
-            design::ON_ACCENT
+            design::on_accent()
         } else {
             design::glass_card(
                 canvas,
@@ -4079,7 +4083,7 @@ pub fn draw_controlcenter_panel(
                 (POWER_R - 2.5) * s,
             );
         }
-        let fg = if selected { design::ON_ACCENT } else { design::INK3 };
+        let fg = if selected { design::on_accent() } else { design::INK3 };
         design::text_mid_c(
             canvas,
             w,
