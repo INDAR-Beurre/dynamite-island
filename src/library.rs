@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// Fixed island accent — periwinkle (121, 161, 245) #79A1F5.
 /// NOT derived from any theme palette: theme palette slot 3 is
@@ -515,11 +515,11 @@ pub fn restore_previous_theme() -> Result<String, String> {
 
 /// Bounded thumbnail cache (iter85 RAM fix): the old cache was an
 /// unbounded `HashMap` — every wallpaper thumb ever shown stayed
-/// resident. LRU, max 64 entries and max 4 MiB total (a 225 thumb is
+/// resident. LRU, max 16 entries and max 1 MiB total (a 225 thumb is
 /// 124 KB, a 154 thumb 59 KB, so the byte cap binds first when the
 /// library mixes sizes). `order` is LRU order, front = oldest.
 struct ThumbCache {
-    map: HashMap<(String, u32), Vec<u8>>,
+    map: HashMap<(String, u32), Arc<[u8]>>,
     order: VecDeque<(String, u32)>,
     bytes: usize,
 }
@@ -544,7 +544,7 @@ impl ThumbCache {
     /// Insert, evicting least-recently-used entries until both caps
     /// hold. A single thumb is far below the byte cap, so eviction
     /// always terminates with the new entry kept.
-    fn insert_bounded(&mut self, key: (String, u32), bytes: Vec<u8>) {
+    fn insert_bounded(&mut self, key: (String, u32), bytes: Arc<[u8]>) {
         if let Some(old) = self.map.insert(key.clone(), bytes) {
             self.bytes -= old.len();
         }
@@ -561,10 +561,25 @@ impl ThumbCache {
     }
 }
 
-/// Max cached thumbnails (iter85 RAM fix).
-const MAX_THUMB_ENTRIES: usize = 64;
-/// Max cached thumbnail bytes total (iter85 RAM fix).
-const MAX_THUMB_BYTES: usize = 4 * 1024 * 1024;
+/// Max cached thumbnails (tight memory budget: 16 entries / 1 MB max).
+const MAX_THUMB_ENTRIES: usize = 16;
+/// Max cached thumbnail bytes total.
+const MAX_THUMB_BYTES: usize = 1024 * 1024;
+
+/// Drop cached wallpaper thumbnails when returning to idle Collapsed state.
+pub fn release_idle_caches() {
+    if let Some(lock) = THUMBS.get() {
+        if let Ok(mut cache) = lock.write() {
+            if !cache.map.is_empty() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.order.clear();
+                cache.order.shrink_to_fit();
+                cache.bytes = 0;
+            }
+        }
+    }
+}
 
 static THUMBS: OnceLock<RwLock<ThumbCache>> = OnceLock::new();
 
@@ -575,7 +590,7 @@ fn thumbs() -> &'static RwLock<ThumbCache> {
 /// RGBA bytes for wallpaper `stem` at `size` (154 or 225). The file must
 /// hold exactly size*height*4 bytes (154x96 / 225x138); anything else
 /// is rejected so a truncated transfer can never render as garbage.
-pub fn thumb_rgba(stem: &str, size: u32) -> Option<Vec<u8>> {
+pub fn thumb_rgba(stem: &str, size: u32) -> Option<Arc<[u8]>> {
     let key = (stem.to_string(), size);
     {
         let mut cache = thumbs().write().unwrap();
@@ -604,7 +619,8 @@ pub fn thumb_rgba(stem: &str, size: u32) -> Option<Vec<u8>> {
         cache.touch(&key);
         return Some(hit);
     }
-    cache.insert_bounded(key, bytes.clone());
+    let bytes: Arc<[u8]> = bytes.into();
+    cache.insert_bounded(key, Arc::clone(&bytes));
     Some(bytes)
 }
 

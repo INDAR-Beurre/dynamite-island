@@ -6,11 +6,11 @@ in src/main.rs) and observes the process with /proc, `ss`, `grim`+`ffmpeg`.
 
 Protocol recovered from src/main.rs (do not guess it):
   state words via IslandState::from_word:
-      collapsed dictation lock power music calendar controlcenter launcher
+      collapsed dictation power music calendar controlcenter launcher
       wallpaper themes clipboard traymenu
   special words handled in the socket arm:
       dictation_start dictation_end dictation_bars:<floats>
-      lockscreen unlock locktype lockback lockwrong clock reload
+      lock-preview unlock locktype lockback lockwrong clock reload
       quit            <-- NOT SENT BY THIS HARNESS: it stops the process
   anything else is silently ignored.
 
@@ -33,12 +33,12 @@ import time
 # ---------------------------------------------------------------- protocol
 
 STATE_WORDS = [
-    b"collapsed", b"dictation", b"lock", b"power", b"music", b"calendar",
+    b"collapsed", b"dictation", b"power", b"music", b"calendar",
     b"controlcenter", b"launcher", b"wallpaper", b"themes", b"clipboard",
     b"traymenu",
 ]
 SPECIAL_WORDS = [
-    b"dictation_start", b"dictation_end", b"lockscreen", b"unlock",
+    b"dictation_start", b"dictation_end", b"lock-preview", b"unlock",
     b"locktype", b"lockback", b"lockwrong", b"clock", b"reload",
 ]
 FORBIDDEN = {b"quit"}          # would stop the panel
@@ -290,8 +290,8 @@ class App:
         # Substring, not membership: b"quit\r" and b"quit\ncollapsed" both
         # trim() to a word the app executes, and an exact-match guard let the
         # near-miss case list kill the panel mid-run.
-        if any(w in payload for w in FORBIDDEN):
-            raise AssertionError(f"harness must never send 'quit': {payload!r}")
+        if any(w in payload for w in FORBIDDEN) or payload[:RECV_BUF].strip() in (b"lock", b"lockscreen"):
+            raise AssertionError(f"harness refuses quit or real session lock: {payload!r}")
         try:
             self.sock.sendto(payload, self.path)
             return "ok"
@@ -815,7 +815,7 @@ def group_protocol(app, out):
     # newline injection: two commands in one datagram must not run
     _inert_batch(app, out, problems,
                  [a + b"\n" + b for a, b in
-                  [(b"collapsed", b"music"), (b"lockscreen", b"unlock"),
+                  [(b"collapsed", b"music"), (b"lock-preview", b"unlock"),
                    (b"themes", b"collapsed")]],
                  "newline injection", budget=0.6)
 
@@ -898,20 +898,20 @@ def group_state(app, out):
     """2. STATE MACHINE."""
     problems = []
     seqs = {
-        "forward": [b"collapsed", b"dictation", b"lock", b"power", b"music",
+        "forward": [b"collapsed", b"dictation", b"power", b"music",
                     b"calendar", b"controlcenter", b"launcher", b"wallpaper",
                     b"themes", b"clipboard", b"traymenu"],
         "reverse": [b"traymenu", b"clipboard", b"themes", b"wallpaper",
                     b"launcher", b"controlcenter", b"calendar", b"music",
-                    b"power", b"lock", b"dictation", b"collapsed"],
+                    b"power", b"dictation", b"collapsed"],
     }
     keyword = {
         b"collapsed": b"-> Collapsed", b"dictation": b"-> Dictation",
-        b"lock": b"-> Lock", b"power": b"-> Power", b"music": b"-> Music",
+        b"power": b"-> Power", b"music": b"-> Music",
         b"calendar": b"-> Calendar", b"controlcenter": b"-> ControlCenter",
         b"launcher": b"-> Launcher", b"wallpaper": b"-> Wallpaper",
         b"themes": b"-> Themes", b"clipboard": b"-> Clipboard",
-        b"traymenu": b"-> TrayMenu", b"lockscreen": b"-> Lockscreen",
+        b"traymenu": b"-> TrayMenu", b"lock-preview": b"-> Lockscreen",
     }
 
     # Critic #22 mutation: stubbing App.send to return "ok" for `calendar`
@@ -994,13 +994,13 @@ def group_state(app, out):
 
     # lockscreen / unlock / lock typing sub-machine
     for ctx in ("lock-cycle-1", "lock-cycle-2"):
-        for w in (b"lockscreen", b"locktype", b"locktype", b"lockback",
+        for w in (b"lock-preview", b"locktype", b"locktype", b"lockback",
                   b"lockwrong", b"locktype", b"unlock", b"collapsed"):
             drive(w, ctx)
             time.sleep(0.08)
 
     # locktype must saturate at 32, not overflow
-    drive(b"lockscreen", "locktype-saturation")
+    drive(b"lock-preview", "locktype-saturation")
     time.sleep(0.3)
     out.tests += 1
     for _ in range(60):
@@ -1052,7 +1052,7 @@ def group_load(app, out):
     for i in range(iters):
         out.tests += 1
         try:
-            for w, d in ((b"lockscreen", settle * 2), (b"unlock", settle * 2),
+            for w, d in ((b"lock-preview", settle * 2), (b"unlock", settle * 2),
                          (b"launcher", settle), (b"wallpaper", settle),
                          (b"collapsed", settle)):
                 r = app.send_drained(w)
@@ -1253,7 +1253,7 @@ def group_liveness(app, out):
 
     out.tests += 1
     c0 = app.cpu_ticks()
-    app.send_ok(b"lockscreen")
+    app.send_ok(b"lock-preview")
     time.sleep(0.5)
     c1 = app.cpu_ticks()
     app.send_ok(b"collapsed")

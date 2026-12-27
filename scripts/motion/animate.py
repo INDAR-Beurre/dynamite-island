@@ -17,7 +17,7 @@ DISCOVERED FROM SOURCE (not guessed) — src/main.rs:
 COMMANDS THE BINARY ALREADY SUPPORTS (all non-destructive; this script refuses
 anything not on this list, so it can never lock the screen, power off, or touch
 the wallpaper):
-  collapsed | dictation | lock | power | music | calendar | controlcenter
+  collapsed | dictation | power | music | calendar | controlcenter
   launcher | themes | clipboard | traymenu          state words -> 160 ms morph
   clock                                            alias for collapsed
   dictation_start / dictation_end                  Enter/leave Dictation state
@@ -49,14 +49,16 @@ import time
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dynamite-rust.sock")
 
 STATE_WORDS = {
-    "collapsed", "dictation", "lock", "power", "music", "calendar",
+    "collapsed", "dictation", "power", "music", "calendar",
     "controlcenter", "launcher", "themes", "clipboard", "traymenu", "clock",
 }
 SAFE_WORDS = {"reload", "locktype", "lockback", "lockwrong",
               "dictation_start", "dictation_end"}
 REFUSED = {
     "quit": "would kill the running panel (another agent is using it)",
-    "lockscreen": "takes over the whole screen",
+    "lock": "starts the authenticated locker",
+    "lockscreen": "starts the authenticated locker",
+    "lock-preview": "takes over the whole screen",
 }
 
 

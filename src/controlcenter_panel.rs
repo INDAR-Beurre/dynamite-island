@@ -7,7 +7,7 @@
 //! SOURCES (do not re-derive from memory):
 //! - `analysis/frame-measurements.md` CORRECTION: s07-s08 is the CONTROL
 //!   CENTRE, 438x525 — top row time "00:05" + battery "81%", toggles Wi-Fi /
-//!   Focus / Bluetooth / Night Light, Display + Sound sliders, notifications
+//!   caffeine8 / Bluetooth / Night Light, Display + Sound sliders, notifications
 //!   block "All caught up".
 //! - `iterations/critic-cc.md` — harsh critic on the live Quickshell render
 //!   (12 Nov ~21:21 CET, surface-cc-critic.png). All video-sampled colours
@@ -39,9 +39,7 @@
 //! VERIFIED 12 Nov 2026 on the Surface with fontTools against the installed
 //! MaterialSymbolsRounded.ttf (see the fn comment for the sha256).
 //! Two icons are drawn procedurally instead and need no font:
-//! Focus = target ring + centre dot (critic defect 7: the video's Focus
-//! glyph is a concentric/target glyph, NOT do-not-disturb), Battery = SDF
-//! outline + proportional fill + nub.
+//! caffeine8 uses a coffee cup. Battery uses an outline, proportional fill and nub.
 //!
 //! TEXT WEIGHT: iter10 — `Quicksand-Bold.ttf` (static, wght 700) IS now
 //! installed on the Surface and main.rs loads it as THE text font, so
@@ -228,16 +226,7 @@
 //!                    Verified 13 Nov 01:50 CET: `Powered: yes`,
 //!                    rfkill "Soft blocked: no". Both failing => video
 //!                    default ON.
-//!   focus on         WIRED in iter13 (`live_focus_on()`): mirrors swaync
-//!                    Do-Not-Disturb via `swaync-client -D` ("true"/"false").
-//!                    JUDGEMENT CALL (flagged for the critic): MangoWM
-//!                    exposes no DND protocol, so the island's Focus
-//!                    toggle has no native live source; swaync DND is the
-//!                    machine's actual do-not-disturb state and the
-//!                    closest real equivalent. Verified 13 Nov 01:50 CET:
-//!                    `swaync-client -D` => `false` (Focus OFF, matches
-//!                    the video). swaync not running / command failing =>
-//!                    video default OFF.
+//!   caffeine8       The event loop owns the lid and display inhibitors.
 //!   night light on   WIRED in iter34 a6a: `wlsunset` EXISTS on this
 //!                    Surface (/usr/bin/wlsunset, verified 13 Nov 18:30
 //!                    CET) but was NOT running — the video's lit ON was
@@ -444,24 +433,13 @@ pub const SLIDER_GLYPH_PX: f32 = 20.0; // iter34 a6a: fill glyph em size —
 /// ~11). Fill glyph is now 20 px; the end button is a chevron (video).
 pub const NOTIF_CARD_R: f32 = 16.0;
 
-const HEADER_Y: f32 = 18.0; // iter89: 14.0 -> 2.0 (first ink ~5 px below panel top)
-const HEADER_H: f32 = 22.0;
-/// iter91: hairline divider under the header row (iter90 beauty
-/// critic: "No divider, no grouping, nothing ties it to the clock on
-/// the other side" — the ~250 px void between the clock and the
-/// battery cluster made the header read as a status-bar fragment
-/// pasted into a black card). 1 px, full content width, dark grey —
-/// a header rule, not a nav element: it groups clock + power/battery
-/// into one header band. The power text stays right-anchored next to
-/// the battery (iter90 pixel-PASS, 8.7 px text->icon gap); the
-/// divider, not a move, is the anchoring fix.
-const HEADER_DIVIDER_Y: f32 = 30.0;
-#[allow(dead_code)]
-const C_HEADER_DIVIDER: (u8, u8, u8) = (36, 38, 42);
+const HEADER_Y: f32 = 12.0;
+const HEADER_H: f32 = 30.0;
+pub(crate) const HEADER_CLOCK_PX: f32 = 23.0;
 const GRID_Y: f32 = 54.0; // iter89: 48 -> 36 (keep the 12 px header->grid gap)
 const PILL_W: f32 = 194.0;
 const PILL_H: f32 = 54.0;
-const PILL_R: f32 = 11.0;
+const PILL_R: f32 = 16.0;
 const GRID_GAP: f32 = 10.0;
 const CIRCLE_D: f32 = 48.0; // video-measured icon circle (critic defect 11)
 const CIRCLE_MARGIN: f32 = 10.0;
@@ -476,36 +454,13 @@ const TRACK_W: f32 = 366.0; // ends 390; 28 px end button at 396..424
 /// the height: the track is a full pill.
 const TRACK_H: f32 = 28.0;
 #[allow(dead_code)]
-const TRACK_R: f32 = 18.0;
-/// iter85: thumb Ø30 — chunkier than the old (nonexistent) knob, but
-/// smaller than the 36 px track, so it never protrudes above/below
-/// the bar; clamped inside the track by `thumb_cx()`.
-/// iter107: Ø30 -> Ø28 so the 4 px sliver rows above/below the thumb
-/// keep the square-ended fill measurable (TRACK_H/2 - THUMB_D/2).
-/// iter133: the centre clamp is back, on the CENTRE rather than the
-/// value: `thumb_cx()` spans [track.x + 14, track.x + w - 14], so at
-/// 0% the thumb spans [track.x, track.x + 28] = [14, 42] — inside the
-/// 14 px panel pad, never touching x = 0 — and at 100% [362, 390],
-/// clear of the end-button hit-rect (396..424) and its chevron ink
-/// (~405.1). The unclamped level * track.w mapping is unchanged.
-const THUMB_D: f32 = 28.0;
+const THUMB_D: f32 = 12.0;
 const END_BTN: f32 = 24.0; // iter86: hit-rect width only — no pill is drawn anymore (bare chevron).
 const BELL_D: f32 = 34.0; // video-scaled (critic defect 10; QS used 44)
 /// iter85: bell block re-anchored to the compact layout (was 400.0 —
 /// see header anchor notes). Card 308..407: bell 320..354.
 /// iter91 (R3): bell block -4 with the card tightening — bell
 /// 304..338, card 296..387 (91 tall, 8 px padding), panel 409 -> 401.
-const BELL_CY: f32 = 321.0; // iter91: 325 -> 321 (R3 card tightening, -4)
-/// iter85: was 430.0. Title top = bell bottom (354) + 10 gap.
-/// iter91: 352 -> 348 (bell block -4).
-const NOTIF_TITLE_Y: f32 = 348.0; // iter91: 352 -> 348 (R3, -4)
-/// iter85: was 447.0. Sub top = title top + 16 (13 px line) + 2 gap;
-/// sub line ends ~395, card bottom 407 = 395 + 12 padding.
-/// iter91: 370 -> 366 (bell block -4); sub line ends ~379, card
-/// bottom 387 = 379 + 8 padding.
-const NOTIF_SUB_Y: f32 = 366.0; // iter91: 370 -> 366 (R3, -4)
-
-/// Power-level row below the notification card: three equal pills.
 const POWER_Y: f32 = 374.0;
 const POWER_H: f32 = 40.0;
 const POWER_GAP: f32 = 10.0;
@@ -549,8 +504,7 @@ impl Rect {
 pub struct CcLayout {
     pub panel: Rect,
     pub header: Rect,
-    pub header_divider: Rect, // 1 px hairline under the header row (iter91)
-    pub toggle_pills: [Rect; 4], // row-major: Wi-Fi, Focus, Bluetooth, Night Light
+    pub toggle_pills: [Rect; 4], // row-major: Wi-Fi, caffeine8, Bluetooth, Night Light
     pub toggle_circles: [Rect; 4],
     pub display_label: Rect, // text top row (11 px); y only, w unused
     pub display_track: Rect,
@@ -618,7 +572,7 @@ pub fn cc_layout() -> CcLayout {
         Rect::new(CC_PAD + power_w + POWER_GAP, POWER_Y, power_w, POWER_H),
         Rect::new(CC_PAD + 2.0 * (power_w + POWER_GAP), POWER_Y, power_w, POWER_H),
     ];
-    let bt_back = Rect::new(CC_PAD, 38.0, 32.0, 32.0);
+    let bt_back = Rect::new(CC_PAD, 20.0, 38.0, 38.0);
     let bt_power_pill = Rect::new(CC_PAD, 76.0, CC_CONTENT_W, 56.0);
     let bt_power_circle = Rect::new(bt_power_pill.x + 10.0, bt_power_pill.y + 4.0, 48.0, 48.0);
     let bt_switch = Rect::new(
@@ -642,10 +596,12 @@ pub fn cc_layout() -> CcLayout {
             BT_ROW_H,
         )
     });
+    let notif_card = Rect::new(CC_PAD, 300.0, CC_CONTENT_W, 56.0);
+    let text_x = notif_card.x + 48.0;
+    let text_w = notif_card.w - 76.0;
     CcLayout {
         panel: Rect::new(0.0, 0.0, CC_W as f32, CC_H as f32),
         header: Rect::new(CC_PAD, HEADER_Y, CC_CONTENT_W, HEADER_H),
-        header_divider: Rect::new(CC_PAD, HEADER_DIVIDER_Y, CC_CONTENT_W, 1.0),
         toggle_pills: pills,
         toggle_circles: circles,
         display_label: Rect::new(CC_PAD, 192.0, CC_CONTENT_W, 14.0),
@@ -654,31 +610,10 @@ pub fn cc_layout() -> CcLayout {
         sound_label: Rect::new(CC_PAD, 244.0, CC_CONTENT_W, 14.0),
         sound_track,
         sound_end_btn: end_btn(sound_track),
-        bell_circle: Rect::new(
-            CC_W as f32 / 2.0 - BELL_D / 2.0,
-            BELL_CY - BELL_D / 2.0,
-            BELL_D,
-            BELL_D,
-        ),
-        // iter85 (R3, tightened again): the card is sized to its
-        // content — bell 320..354, title top 364, sub top 382, content
-        // ends ~395 — with 12 px padding (308..407, 99 tall). The
-        // iter36 card (371..469) already cut the old 330..505 void;
-        // this one rides 63 px higher with the compact column, and the
-        // panel bottom margin below it is exactly 14 px (407 -> 421),
-        // so there is no dead band anywhere in the panel. The iter27
-        // no-op point (panel-local (219, 303)) sits in the 10 px gap
-        // between the Sound hit-slack end (298) and the card top (308).
-        // iter89: stack -12 — card 296..395, bell 308..342, title 352,
-        // sub 370, panel 409. NOTE the iter27 no-op point (219, 303)
-        // is now INSIDE the card (top 296), not in a gap: still NoOp,
-        // because the card has no click action (only the Sound track's
-        // hit slack, ending 286, must clear it — see the test).
-        // iter91 (R3): padding 12 -> 8, bell block -4 — card 296..387
-        // (91 tall), bell 304..338, title 348, sub 366, panel 401.
-        notif_card: Rect::new(CC_PAD, 300.0, CC_CONTENT_W, 56.0),
-        notif_title: Rect::new(CC_PAD, NOTIF_TITLE_Y, CC_CONTENT_W, 16.0),
-        notif_sub: Rect::new(CC_PAD, NOTIF_SUB_Y, CC_CONTENT_W, 14.0),
+        bell_circle: Rect::new(notif_card.x + 24.0 - BELL_D/2.0, notif_card.cy() - BELL_D/2.0, BELL_D, BELL_D),
+        notif_title: Rect::new(text_x, notif_card.cy() - 16.0, text_w, 16.0),
+        notif_sub: Rect::new(text_x, notif_card.cy() + 2.0, text_w, 14.0),
+        notif_card,
         power_buttons,
         bt_back,
         bt_power_pill,
@@ -698,79 +633,30 @@ pub fn cc_layout() -> CcLayout {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ToggleKey {
     Wifi,
-    Focus,
     Bluetooth,
     NightLight,
 }
 
+// The lid override is owned by the Wayland client, separately from the
+// three system controls that run commands in dedicated workers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    System(ToggleKey),
+    Caffeine8,
+}
+
 pub struct ToggleDef {
-    pub key: ToggleKey,
-    pub icon: &'static str, // Material Symbols glyph name (see icon_char)
+    pub key: Tile,
+    pub icon: &'static str,
     pub name: &'static str,
-    /// Icon em size in px. Ink-calibrated (iter34 a6a, PIL on the a3d
-    /// shot): at the old uniform 16 px the ink was 14.0 / 10.7 / 12.0
-    /// logical for wifi / bluetooth / nightlight in a 48 px disc
-    /// (0.29 / 0.22 / 0.25 of the disc — "absolute garbage", wildly
-    /// inconsistent). iter35 pixel critic (strictly-inside-disc):
-    /// wifi 0.433 / bluetooth 0.573 / nightlight 0.545 / focus 0.545
-    /// in a ~47 px disc. iter36 trims to the 0.50-0.55 band by linear
-    /// ink scaling: wifi 29 -> 35 (0.433 x 35/29 = 0.52), bluetooth
-    /// 34 -> 32 (0.573 x 32/34 = 0.54). iter37 measured wifi 0.493
-    /// at 35.0 (SDF ink is not linear) - iter39 nudges wifi 35 -> 37
-    /// (predicts ~0.52). Night Light 31 and Focus
-    /// (procedural) already pass — untouched.
-    /// iter84 VERIFIED on the live shot: Wi-Fi 0.535 strict (0.521
-    /// strict / 0.534 AA-incl. on re-measure) — KEEP 37.0, do not
-    /// shrink it. Bluetooth 0.507 strict at 32.0 (iter37) — inside
-    /// the 0.50-0.55 band, KEEP 32.0. Focus 0.534 / Night Light 0.507
-    /// (iter37 strict) — inside the band, untouched. iter85 therefore
-    /// changes NO glyph size: all four discs are the uniform Ø48
-    /// (CIRCLE_D) drawn as true circles (radius CIRCLE_D / 2) with
-    /// optically centred glyphs at 0.50-0.55 of the disc. The iter84
-    /// typography note ("2 of 4 CC glyphs undersized") names no glyph
-    /// and contradicts the strict measurements above; if a later
-    /// critic re-measures a glyph below 0.50, nudge THAT glyph's
-    /// `glyph_px` by +1-2 px — never the disc.
-    /// iter91 (R2, AGREED METHOD — pinned down because the band was
-    /// measured three different ways across iters): the 0.50-0.55
-    /// band applies to the glyph's VERTICAL ink extent (ink bbox
-    /// height / disc diameter), strict inside-disc basis, measured
-    /// on the live v0.33 shot 14 Nov 2026: Wi-Fi 0.549, Bluetooth
-    /// 0.521, Focus 0.528, Night Light 0.528 — ALL FOUR in band, so
-    /// NO glyph_px changes in iter91 (Wi-Fi 37.0 / BT 32.0 / NL 31.0
-    /// / Focus ring 11.5 all confirmed). The WIDTH is explicitly NOT
-    /// the metric: the glyphs have irreconcilable aspect ratios —
-    /// Wi-Fi is a wide fan (ink 52x39 phys, w 0.732), Bluetooth a
-    /// tall narrow mark (23x37, w 0.324), Night Light a crescent
-    /// (27x38, w 0.375). No single size puts both widths in band:
-    /// shrinking Wi-Fi until its width hits 0.55 would drop its
-    /// height to ~0.41 and make it visibly smaller than the other
-    /// three. A verifier MUST use the height ratio, or Wi-Fi will
-    /// "fail" on a property no size can fix.
-    /// iter95 (R2 glyph-band fix, agreed method): Wi-Fi 37.0 -> 35.5,
-    /// Night Light 31.0 -> 29.0. iter94 critic: Wi-Fi 40 phys (0.556) /
-    /// NL 41@>45, 40@>80 FAIL; BT + Focus 39 (0.542) PASS, untouched.
-    /// Linear ink prediction: Wi-Fi ~38.4 phys (0.533), NL ~37.9 (0.526)
-    /// — mid-band 0.52-0.53. Disc (48) and band (0.50-0.55) unchanged.
-    /// iter98 (RESTORE, 14 Nov 2026): iter95's fix was LOST — it lived
-    /// only in the iter95 scratch tree, the live tree was never synced,
-    /// so iter96 (built in the live tree) + iter97 (cp -a of it) shipped
-    /// the pre-fix 37.0/31.0 again; v0.38/v0.39 measure byte-identical
-    /// to v0.36. NOT the accent: NL's OFF fill is the same grey in both
-    /// versions, and Focus/BT kept height 39 across mint->periwinkle.
-    /// Values restored to the iter95-proven 35.5/29.0, no further nudge.
-    /// iter86: Focus ring r 12.0 -> 11.5 in draw_focus_target: iter85
-    /// measured 0.571, above the band; predicted ~0.53-0.55 now.
-    /// Focus is procedural (see draw_focus_target) and ignores this.
     pub glyph_px: f32,
 }
 
-/// Row-major grid order, matching shell.qml and the video.
 pub const TOGGLES: [ToggleDef; 4] = [
-    ToggleDef { key: ToggleKey::Wifi, icon: "wifi", name: "Wi-Fi", glyph_px: 35.5 },
-    ToggleDef { key: ToggleKey::Focus, icon: "center_focus", name: "Focus", glyph_px: 0.0 },
-    ToggleDef { key: ToggleKey::Bluetooth, icon: "bluetooth", name: "Bluetooth", glyph_px: 32.0 },
-    ToggleDef { key: ToggleKey::NightLight, icon: "nightlight", name: "Night light", glyph_px: 29.0 },
+    ToggleDef { key: Tile::System(ToggleKey::Wifi), icon: "wifi", name: "Wi-Fi", glyph_px: 35.5 },
+    ToggleDef { key: Tile::Caffeine8, icon: "coffee", name: "caffeine8", glyph_px: 0.0 },
+    ToggleDef { key: Tile::System(ToggleKey::Bluetooth), icon: "bluetooth", name: "Bluetooth", glyph_px: 32.0 },
+    ToggleDef { key: Tile::System(ToggleKey::NightLight), icon: "nightlight", name: "Night light", glyph_px: 29.0 },
 ];
 
 /// One known Bluetooth device (paired/bonded or recently discovered).
@@ -789,8 +675,9 @@ pub struct AudioRoute {
     pub desc: String, // human label ("Built-in Audio Analog Stereo")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ControlCenterData {
+    pub ready: bool,
     pub time_hhmm: String,
     pub battery_pct: Option<u8>, // None => hide the battery cluster
     /// iter90: header power-source text — None => hide (unknown);
@@ -804,7 +691,7 @@ pub struct ControlCenterData {
     /// (old code read this synchronously in `cc_toggle` — a blocking
     /// nmcli on the input path — now it reads the cache instead).
     pub wifi_radio_on: bool,
-    pub focus_on: bool,
+    pub caffeine8: crate::caffeine8::Switch,
     pub bluetooth_on: bool,
     /// r1c finding 2: false when NO bluetooth adapter state could be
     /// read at all (`live_bluetooth_on() == None`). The panel used to
@@ -818,15 +705,15 @@ pub struct ControlCenterData {
     pub audio_routes: Vec<AudioRoute>,
     pub audio_default: String,
     pub night_light_on: bool,
-    pub display_level: f32, // 0.0..=1.0
-    pub sound_level: f32,   // 0.0..=1.0
+    pub display_level: Option<f32>, // 0.0..=1.0
+    pub sound_level: Option<f32>,   // 0.0..=1.0
     pub notifications_since_hhmm: String,
     pub notification_count: Option<u32>, // None => unknown (swaync read failed); Some(0) => empty state
 }
 
 impl ControlCenterData {
     /// The video frame s07, exactly: "00:05", battery 81%, Wi-Fi on,
-    /// Focus off, Bluetooth on, Night Light ON (lit in the video — critic
+    /// caffeine8 off, Bluetooth on, Night Light ON (lit in the video — critic
     /// defect 3; QS hard-codes it off), Display 0.58, Sound 0.90
     /// (video-measured, iter10 fixer — the old 0.63 / 0.78 were the
     /// Quickshell defaults, not the video).
@@ -836,78 +723,46 @@ impl ControlCenterData {
     /// frozen at the video's values (iter8 Defect 2). Use `live()`.
     pub fn video_defaults() -> Self {
         Self {
+            ready: true,
             time_hhmm: "00:05".to_string(),
             battery_pct: Some(81),
             power_source_text: None,
             wifi_on: true,
             wifi_ssid: None, // video shows an SSID-like string; unreadable
             wifi_radio_on: true, // video shows connected => radio on
-            focus_on: false,
+            caffeine8: crate::caffeine8::Switch::default(),
             bluetooth_on: true,
             bluetooth_available: true,
             bt_devices: Vec::new(),
             audio_routes: Vec::new(),
             audio_default: String::new(),
             night_light_on: true,
-            display_level: 0.58,
-            sound_level: 0.90,
+            display_level: Some(0.58),
+            sound_level: Some(0.90),
             notifications_since_hhmm: "00:05".to_string(),
             notification_count: None, // video shows the empty state
         }
     }
 
-    /// Live data for the real island — CACHED, never blocking (iter85
-    /// NO-FREEZE; same pattern as `music_panel::live_cached()`).
-    ///
-    /// `live()` only clones the cache and ensures the background
-    /// refresher thread is running; it runs NO external command on the
-    /// calling thread. The refresher polls the `live_*()` readers every
-    /// 5 s on its own thread (each command hard-timeout-guarded by
-    /// `run_cmd_timeout()`), so a hung nmcli / bluetoothctl / wpctl can
-    /// never stall a frame — main.rs calls `live()` on EVERY draw,
-    /// including every morph frame, and the old synchronous version
-    /// spawned ~10 processes per frame. First call after daemon start
-    /// returns the video-defaults seed with the LIVE clock (cheap libc
-    /// call) until the refresher's first poll lands (~100-300 ms later;
-    /// morph frames re-read `live()`, so the settled frame is fresh).
-    /// After that the cache is at most 5 s old. A volume change made
-    /// while the panel is open shows on the next redraw within ~5 s.
-    ///
-    /// Sources (iter9/10/13, unchanged): time libc, battery sysfs,
-    /// wifi/SSID nmcli (+ iw fallback), bluetooth `bluetoothctl show`
-    /// (+ rfkill fallback), Focus swaync DND, Night Light pgrep
-    /// wlsunset (iter34 a6a), Sound wpctl (+ pactl fallback, video
-    /// 0.90 fallback). Display is LIVE since iter94
-    /// (`live_display_level()`: `brightnessctl g`/`m` primary, sysfs
-    /// fallback, 0.58 only if both readers fail — see the header LIVE
-    /// DATA note). No new crates: `std::sync` / `std::process` only.
-    ///
-    /// INTEGRATOR (done in v0.4 — verified 13 Nov 00:40 CET, do not redo):
-    /// main.rs already calls `ControlCenterData::live()` at the
-    /// `IslandState::ControlCenter` draw arm, and the minute-boundary
-    /// timer callback already includes `|| state.state ==
-    /// IslandState::ControlCenter`, so a CC panel left open across a
-    /// minute boundary redraws. NOTE for the main.rs owner (iter85):
-    /// the clipboard's `apply_state_instant` fires a one-shot 250 ms
-    /// redraw after entry so its threaded refresh lands on screen;
-    /// CC had no equivalent until iter89 — the first CC open after daemon start
-    /// shows the video-defaults seed until the next draw trigger
-    /// (morph frames usually cover it). If a stale first frame is
-    /// ever photographed, the same 250 ms one-shot redraw for `IslandState::ControlCenter`
-    /// now lives in main.rs (`arm_cc_entry_timer`, iter89) — no change
-    /// needed in this file for that.
+    /// The startup read and hardware updates run off the render thread.
+    /// After the first read, only a visible Control Center requests updates.
     pub fn live() -> Self {
-        ensure_cc_refresher();
-        let cache = CC_CACHE.get_or_init(|| {
-            std::sync::RwLock::new(cc_seed())
-        });
-        cache.read().unwrap().clone()
+        let cache = CC_CACHE.get_or_init(|| std::sync::RwLock::new(Self::default()));
+        refresh_if_due();
+        let mut data = cache.read().unwrap().clone();
+        // The hardware snapshot can be several seconds old. Sample the
+        // same clock and 12/24-hour setting as the pill on each handoff.
+        data.time_hhmm = crate::hhmm();
+        data.notification_count = live_notification_count();
+        data
     }
 
-    pub fn toggle(&self, key: ToggleKey) -> bool {
+    pub fn toggle(&self, key: Tile) -> bool {
+        let Tile::System(key) = key else {
+            return self.caffeine8.status == crate::caffeine8::Status::On;
+        };
         match key {
             ToggleKey::Wifi => self.wifi_on,
-            ToggleKey::Focus => self.focus_on,
             ToggleKey::Bluetooth => self.bluetooth_on,
             ToggleKey::NightLight => self.night_light_on,
         }
@@ -917,7 +772,11 @@ impl ControlCenterData {
     /// (critic defect 8); everything else shows its state word.
     pub fn subtext(&self, def: &ToggleDef) -> String {
         let on = self.toggle(def.key);
-        match def.key {
+        let Tile::System(key) = def.key else {
+            return self.caffeine8.status.label().to_string();
+        };
+        if !self.ready { return "Checking…".into(); }
+        match key {
             ToggleKey::Wifi => {
                 if on {
                     self.wifi_ssid.clone().unwrap_or_else(|| "Connected".to_string())
@@ -952,34 +811,39 @@ const CC_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 static CC_CACHE: std::sync::OnceLock<std::sync::RwLock<ControlCenterData>> =
     std::sync::OnceLock::new();
 
-/// Seed for the cache before the first poll lands: the video defaults
-/// with the LIVE clock, so the header time is never the frozen "00:05"
-/// even on the very first frame.
-fn cc_seed() -> ControlCenterData {
-    let mut d = ControlCenterData::video_defaults();
-    d.battery_pct = live_battery_pct();
-    let now = live_local_hhmm();
-    d.time_hhmm = now.clone();
-    d.notifications_since_hhmm = now;
-    d
+/// Request one poll. No permanent polling thread or wakeups while collapsed.
+/// The existing visible-menu timer requests subsequent snapshots via live().
+pub(crate) fn refresh_if_due() {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    let mut last = LAST.lock().unwrap();
+    if last.is_some_and(|t| t.elapsed() < CC_REFRESH_INTERVAL)
+        || RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    *last = Some(Instant::now());
+    CC_CACHE.get_or_init(|| std::sync::RwLock::new(ControlCenterData::default()));
+    std::thread::spawn(|| {
+        refresh_cc_cache();
+        RUNNING.store(false, Ordering::Release);
+    });
 }
 
-/// One full refresh from the real system (runs ONLY on the refresher
-/// thread — never on the render or input path). Display is LIVE since
-/// iter94 (`live_display_level()`, 0.58 fallback only if both readers
-/// fail); everything else is live as before.
 fn read_live_snapshot() -> ControlCenterData {
     let now = live_local_hhmm();
     let (wifi_on, wifi_ssid) = live_wifi();
     let bt = live_bluetooth_on();
     ControlCenterData {
+        ready: true,
         time_hhmm: now.clone(),
         battery_pct: live_battery_pct(),
         power_source_text: live_power_source_text(),
         wifi_on,
         wifi_ssid,
         wifi_radio_on: live_radio_wifi_on().unwrap_or(wifi_on),
-        focus_on: live_focus_on().unwrap_or(false),
+        caffeine8: crate::caffeine8::Switch::default(),
         bluetooth_on: bt.unwrap_or(false),
         bluetooth_available: bt.is_some(),
         // Device enumeration is 3 bluetoothctl calls: only pay for it
@@ -1001,25 +865,11 @@ fn read_live_snapshot() -> ControlCenterData {
             String::new()
         },
         night_light_on: live_night_light_on().unwrap_or(false),
-        display_level: live_display_level().unwrap_or(0.58), // iter94: live; 0.58 only if both readers fail
-        sound_level: live_sound_level().unwrap_or(0.90),
+        display_level: live_display_level(),
+        sound_level: live_sound_level(),
         notifications_since_hhmm: now,
         notification_count: live_notification_count(),
     }
-}
-
-/// Spawn the refresher thread once (first poll immediately, then every
-/// CC_REFRESH_INTERVAL). Idempotent; safe to call from `live()`.
-fn ensure_cc_refresher() {
-    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    STARTED.get_or_init(|| {
-        // NOTE: the trailing `;` matters — without it the closure
-        // returns the JoinHandle and `OnceLock<()>` fails to compile.
-        std::thread::spawn(|| loop {
-            refresh_cc_cache();
-            std::thread::sleep(CC_REFRESH_INTERVAL);
-        });
-    });
 }
 
 /// One live snapshot into the cache. Pending toggles keep their
@@ -1174,16 +1024,15 @@ fn cache_set_toggle(key: ToggleKey, on: bool) {
                 d.wifi_on = on;
                 d.wifi_radio_on = on;
             }
-            ToggleKey::Focus => d.focus_on = on,
             ToggleKey::Bluetooth => d.bluetooth_on = on,
             ToggleKey::NightLight => d.night_light_on = on,
         }
     }
 }
 
-fn cache_set_sound(level: f32) {
+pub(crate) fn cache_set_sound(level: f32) {
     if let Some(cache) = CC_CACHE.get() {
-        cache.write().unwrap().sound_level = level.clamp(0.0, 1.0);
+        cache.write().unwrap().sound_level = Some(level.clamp(0.0, 1.0));
     }
 }
 
@@ -1194,9 +1043,9 @@ fn cache_set_sound(level: f32) {
 /// live value within ~5 s. (One race, same as Sound: a poll landing
 /// before the detached set executes can briefly show the old level;
 /// the next poll corrects it.)
-fn cache_set_display(level: f32) {
+pub(crate) fn cache_set_display(level: f32) {
     if let Some(cache) = CC_CACHE.get() {
-        cache.write().unwrap().display_level = level.clamp(0.0, 1.0);
+        cache.write().unwrap().display_level = Some(level.clamp(0.0, 1.0));
     }
 }
 
@@ -1454,7 +1303,7 @@ pub fn live_wifi() -> (bool, Option<String>) {
     // iter85: timeout-guarded (was a bare blocking `.output()`).
     if let Some(out) = run_cmd_timeout(
         "nmcli",
-        &["-t", "-f", "ACTIVE,SSID", "dev", "wifi"],
+        &["-t", "-f", "ACTIVE,SSID", "dev", "wifi", "list", "--rescan", "no"],
         CMD_TIMEOUT,
     ) {
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1577,7 +1426,7 @@ pub fn live_display_level() -> Option<f32> {
 /// token in "Volume: front-left: 26216 /  40% / -23.87 dB, ...".
 ///
 /// Verified 13 Nov 01:50 CET: wpctl "Volume: 0.40 [MUTED]" and pactl
-/// "40%" agree. Both failing => `None` (live() falls back to 0.90).
+/// "40%" agree. Both failing => `None`.
 pub fn live_sound_level() -> Option<f32> {
     // iter85: timeout-guarded (was bare blocking `.output()` calls).
     if let Some(out) = run_cmd_timeout(
@@ -1734,38 +1583,19 @@ pub fn live_bluetooth_devices() -> Vec<BtDevice> {
     parse_bt_devices(&all, &paired, &connected)
 }
 
-/// Live Focus state, or `None`.
-///
-/// Source: swaync Do-Not-Disturb via `swaync-client -D` ("true"/"false").
-/// JUDGEMENT CALL — see the module header: MangoWM exposes no DND
-/// protocol, so the island's Focus toggle has no native live source;
-/// swaync DND is the machine's actual do-not-disturb state and the
-/// closest real equivalent. Verified 13 Nov 01:50 CET: `swaync-client
-/// -D` => `false` (Focus OFF, matches the video). swaync not running
-/// or the command failing => `None` (live() falls back to OFF).
-pub fn live_focus_on() -> Option<bool> {
-    // iter85: timeout-guarded (was a bare blocking `.output()`).
-    let out = run_cmd_timeout("swaync-client", &["-D"], CMD_TIMEOUT)?;
-    match String::from_utf8_lossy(&out.stdout).trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
+pub(crate) fn set_caffeine8(status: crate::caffeine8::Status, animate: bool) -> bool {
+    let cache = CC_CACHE.get_or_init(|| std::sync::RwLock::new(ControlCenterData::default()));
+    cache.write().unwrap().caffeine8.set(status, std::time::Instant::now(), animate)
 }
 
-/// Live pending-notification count from swaync, or `None`.
-///
-/// Source: `swaync-client -c` prints the current count as a bare
-/// integer. Verified 13 Nov 01:50 CET: prints `4`, stable across two
-/// runs (swaync pid 13167, config `~/.config/mango/swaync/`).
-/// `None` (swaync not running / command failing) means "unknown" — the
-/// bell block then keeps the empty state rather than inventing a count.
-/// There is NO D-Bus fallback wired: `swaync-client -c` is the
-/// documented count interface and it works.
+pub(crate) fn switch_animating() -> bool {
+    CC_CACHE.get().is_some_and(|cache| {
+        cache.read().unwrap().caffeine8.moving(std::time::Instant::now())
+    })
+}
+
 pub fn live_notification_count() -> Option<u32> {
-    // iter85: timeout-guarded (was a bare blocking `.output()`).
-    let out = run_cmd_timeout("swaync-client", &["-c"], CMD_TIMEOUT)?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    Some(crate::notifications::unread_count())
 }
 
 /// One `brightnessctl` number (`g` = current, `m` = max), or `None`.
@@ -1877,9 +1707,8 @@ struct ToggleJob {
 fn toggle_key_index(key: ToggleKey) -> usize {
     match key {
         ToggleKey::Wifi => 0,
-        ToggleKey::Focus => 1,
-        ToggleKey::Bluetooth => 2,
-        ToggleKey::NightLight => 3,
+        ToggleKey::Bluetooth => 1,
+        ToggleKey::NightLight => 2,
     }
 }
 
@@ -1887,20 +1716,15 @@ fn toggle_key_index(key: ToggleKey) -> usize {
 /// `pending[i]` counts jobs enqueued but not yet finished for toggle i
 /// (incremented on push, decremented after the job's command + settle).
 struct ToggleQueueState {
-    queues: [std::collections::VecDeque<ToggleJob>; 4],
-    pending: [usize; 4],
+    queues: [std::collections::VecDeque<ToggleJob>; 3],
+    pending: [usize; 3],
 }
 
 impl ToggleQueueState {
     fn new() -> Self {
         Self {
-            queues: [
-                std::collections::VecDeque::new(),
-                std::collections::VecDeque::new(),
-                std::collections::VecDeque::new(),
-                std::collections::VecDeque::new(),
-            ],
-            pending: [0; 4],
+            queues: std::array::from_fn(|_| std::collections::VecDeque::new()),
+            pending: [0; 3],
         }
     }
 
@@ -1921,10 +1745,10 @@ fn toggle_queues() -> &'static std::sync::Mutex<ToggleQueueState> {
 
 /// Pending-job counts per toggle (index by `toggle_key_index`).
 /// No queue yet (no toggle ever clicked) means all counts are zero.
-fn toggle_pending_counts() -> [usize; 4] {
+fn toggle_pending_counts() -> [usize; 3] {
     match TOGGLE_QUEUES.get() {
         Some(q) => q.lock().unwrap().pending,
-        None => [0; 4],
+        None => [0; 3],
     }
 }
 
@@ -1932,10 +1756,9 @@ fn toggle_pending_counts() -> [usize; 4] {
 fn ensure_toggle_workers() {
     static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     STARTED.get_or_init(|| {
-        for idx in 0..4 {
+        for idx in 0..3 {
             std::thread::spawn(move || toggle_worker(idx));
         }
-        // NOTE: the trailing `;` matters — see `ensure_cc_refresher`.
     });
 }
 
@@ -1989,7 +1812,6 @@ fn run_toggle_job(job: &ToggleJob) {
 fn refresh_toggle_from_live(key: ToggleKey) {
     let on = match key {
         ToggleKey::Wifi => live_radio_wifi_on(),
-        ToggleKey::Focus => live_focus_on(),
         ToggleKey::Bluetooth => live_bluetooth_on(),
         ToggleKey::NightLight => live_night_light_on(),
     };
@@ -2005,15 +1827,14 @@ fn refresh_toggle_from_live(key: ToggleKey) {
 fn merge_snapshot_preserving_pending(
     mut fresh: ControlCenterData,
     cached: &ControlCenterData,
-    pending: [usize; 4],
+    pending: [usize; 3],
 ) -> ControlCenterData {
     if pending[toggle_key_index(ToggleKey::Wifi)] > 0 {
         fresh.wifi_on = cached.wifi_on;
         fresh.wifi_radio_on = cached.wifi_radio_on;
     }
-    if pending[toggle_key_index(ToggleKey::Focus)] > 0 {
-        fresh.focus_on = cached.focus_on;
-    }
+    // Hardware polls never own the event loop's pair of inhibitor handles.
+    fresh.caffeine8 = cached.caffeine8;
     if pending[toggle_key_index(ToggleKey::Bluetooth)] > 0 {
         fresh.bluetooth_on = cached.bluetooth_on;
     }
@@ -2025,10 +1846,7 @@ fn merge_snapshot_preserving_pending(
 
 /// Pure intent for one click: the exact system command that flips
 /// toggle `key` from its current (cached) state `on` to `!on`.
-/// Directional for Wi-Fi / Bluetooth / Night Light (`off` iff currently
-/// on); Focus is directionless (`swaync-client -d` is a blind
-/// server-side toggle — one invocation per click is still exactly one
-/// flip). The command is computed from the state at CLICK time and
+/// The direction is computed at click time and
 /// queued, never re-derived later, so a stale re-read can never turn
 /// two clicks into the same command twice.
 fn toggle_job_for(key: ToggleKey, on: bool) -> ToggleJob {
@@ -2041,12 +1859,6 @@ fn toggle_job_for(key: ToggleKey, on: bool) -> ToggleJob {
                 "wifi".to_string(),
                 if on { "off".to_string() } else { "on".to_string() },
             ],
-        },
-        ToggleKey::Focus => ToggleJob {
-            key,
-            // swaync-client -d toggles DND and prints the new state.
-            cmd: "swaync-client",
-            args: vec!["-d".to_string()],
         },
         ToggleKey::Bluetooth => ToggleJob {
             key,
@@ -2096,20 +1908,18 @@ fn toggle_job_for(key: ToggleKey, on: bool) -> ToggleJob {
 /// stays WIRED for real via nmcli (radio state from the real system,
 /// cached); it is NOT tested here, only kept.
 pub fn cc_toggle(key: ToggleKey) {
-    // Cached current state (cache always exists after the first draw;
-    // fall back to the video defaults if a click somehow precedes it).
-    let cached = CC_CACHE
-        .get()
-        .map(|c| c.read().unwrap().clone())
-        .unwrap_or_else(ControlCenterData::video_defaults);
+    // Wait for the first hardware read before choosing a direction.
+    let Some(cache) = CC_CACHE.get() else { return };
+    let cached = cache.read().unwrap();
+    if !cached.ready { return; }
     let on = match key {
         // Radio state decides Wi-Fi (see the `wifi_radio_on` field):
         // on-but-disconnected toggles OFF, not ON.
         ToggleKey::Wifi => cached.wifi_radio_on,
-        ToggleKey::Focus => cached.focus_on,
         ToggleKey::Bluetooth => cached.bluetooth_on,
         ToggleKey::NightLight => cached.night_light_on,
     };
+    drop(cached);
     // Optimistic flip FIRST (instant redraw), then enqueue the real
     // command — the worker runs it in click order (iter86 race fix).
     // NOTE: this read-flip-enqueue sequence runs on the single input
@@ -2124,14 +1934,6 @@ pub fn cc_toggle(key: ToggleKey) {
         q.lock().unwrap().push(job);
     }
     TOGGLE_QUEUE_CV.notify_all();
-}
-
-/// Toggle by grid index (0 Wi-Fi, 1 Focus, 2 Bluetooth, 3 Night Light),
-/// matching `TOGGLES` row-major order. Out-of-range indices are ignored.
-pub fn cc_toggle_index(i: usize) {
-    if let Some(def) = TOGGLES.get(i) {
-        cc_toggle(def.key);
-    }
 }
 
 /// Set the display level 0.0..=1.0 via brightnessctl (percent, rounded).
@@ -2732,42 +2534,18 @@ fn draw_icon(
 // ---------------------------------------------------------------------------
 // Procedural icons (no font needed)
 // ---------------------------------------------------------------------------
-/// Focus target glyph (scaled): outer ring + centre dot.
-fn draw_focus_target_scaled(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    cx: f32,
-    cy: f32,
-    scale: f32,
-    rgb: (u8, u8, u8),
-) {
-    stroke_circle(canvas, w, h, cx, cy, 11.5 * scale, 2.5 * scale, rgb);
-    let dot_d = 7.0 * scale;
-    fill_rounded_rect(
-        canvas,
-        w,
-        h,
-        Rect::new(cx - dot_d * 0.5, cy - dot_d * 0.5, dot_d, dot_d),
-        dot_d * 0.5,
-        rgb,
-    );
+fn draw_coffee(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, s: f32, rgb: (u8,u8,u8)) {
+    let ink = [rgb.0, rgb.1, rgb.2];
+    design::stroke_rr(canvas, w, h, cx + 4.0*s, cy - 3.0*s, 8.5*s, 9.0*s,
+                      4.25*s, 2.3*s, ink, 1.0);
+    design::fill_rr(canvas, w, h, cx - 12.0*s, cy - 4.0*s, 19.0*s, 15.0*s, 6.0*s, ink);
+    design::fill_rr(canvas, w, h, cx - 12.0*s, cy - 4.0*s, 19.0*s, 8.0*s, 1.5*s, ink);
+    for dx in [-6.0, 0.0] {
+        design::fill_rr(canvas, w, h, cx + (dx - 1.0)*s, cy - 12.0*s, 2.4*s, 5.5*s, 1.2*s, ink);
+    }
+    design::fill_rr(canvas, w, h, cx - 12.0*s, cy + 12.0*s, 20.0*s, 2.0*s, s, ink);
 }
 
-/// Focus target glyph (critic defect 7): outer ring + centre dot.
-#[allow(dead_code)]
-fn draw_focus_target(
-    canvas: &mut [u8],
-    w: u32,
-    h: u32,
-    cx: f32,
-    cy: f32,
-    rgb: (u8, u8, u8),
-) {
-    draw_focus_target_scaled(canvas, w, h, cx, cy, 1.0, rgb);
-}
-
-/// Mirror of `draw_chevron_right` — vertex on the LEFT, for "back".
 fn draw_chevron_left(
     canvas: &mut [u8],
     w: u32,
@@ -2790,7 +2568,7 @@ fn draw_chevron_left(
             let py = y as f32 + 0.5;
             let d = seg_dist(px, py, left, cy, right, cy - half)
                 .min(seg_dist(px, py, left, cy, right, cy + half));
-            let a = (1.6 - d).clamp(0.0, 1.0);
+            let a = (0.5 + 1.1 * w as f32 / CC_W as f32 - d).clamp(0.0, 1.0);
             if a > 0.0 {
                 blend_pixel(canvas, w, x, y, rgb, a);
             }
@@ -2840,7 +2618,7 @@ fn draw_chevron_right(
             let py = y as f32 + 0.5;
             let d = seg_dist(px, py, ax, cy - half, bx, cy)
                 .min(seg_dist(px, py, bx, cy, ax, cy + half));
-            let a = (1.6 - d).clamp(0.0, 1.0);
+            let a = (0.5 + 1.1 * w as f32 / CC_W as f32 - d).clamp(0.0, 1.0);
             if a <= 0.0 {
                 continue;
             }
@@ -2913,12 +2691,14 @@ pub(crate) fn battery_badge_width(font: &Font, pct: u8, scale: f32) -> f32 {
     37.0 * scale + design::width(font, &format!("{pct}%"), style)
 }
 
+pub(crate) fn header_clock_style(scale: f32) -> design::Style {
+    design::Style::tracked(HEADER_CLOCK_PX * scale, design::INK, crate::lock_timer::TRACKING_PER_PX)
+}
+
 pub(crate) fn header_clock_center(font: &Font, clock: &str) -> (f32, f32) {
     let header = cc_layout().header;
-    let battery = CC_CACHE.get().and_then(|cache| cache.read().ok()?.battery_pct);
-    let inset = battery.map_or(0.0, |pct| battery_badge_width(font, pct, 1.0) + 9.0);
-    let width = design::width(font, clock, design::Style::new(design::T_SUB, design::INK));
-    (header.x + header.w - inset - width * 0.5, header.cy())
+    let width = design::width(crate::clock_font().unwrap_or(font), clock, header_clock_style(1.0));
+    (header.x + header.w - width * 0.5, header.cy())
 }
 
 pub(crate) fn draw_battery_badge(
@@ -2933,14 +2713,11 @@ pub(crate) fn draw_battery_badge(
 ) -> f32 {
     let pct_text = format!("{pct}%");
     let st = design::Style::new(design::T_CAPS * s, design::INK);
-    let bh = 20.0 * s;
     let pad_l = 7.0 * s;
     let pad_r = 7.0 * s;
     let bw = battery_badge_width(ui_font, pct, s);
     let bx = right_x - bw;
-    let by = cy - bh * 0.5;
 
-    let _ = (by, bh);
 
     let fill_rgb = if pct <= 20 {
         design::red()
@@ -3084,7 +2861,7 @@ fn draw_bt_submenu(
             "Scanning…",
             (CC_W as f32 - CC_PAD) * s,
             l.bt_back.cy() * s,
-            20.0 * s,
+            s,
             design::ACCENT_WASH_TOP,
             design::ACCENT_WASH_BOT,
             design::ACCENT,
@@ -3555,7 +3332,7 @@ fn draw_sound_submenu(
         &badge_label,
         (CC_W as f32 - CC_PAD) * s,
         l.bt_back.cy() * s,
-        20.0 * s,
+        s,
         design::SURF2_TOP,
         design::SURF1_BOT,
         design::INK2,
@@ -3738,69 +3515,12 @@ pub fn draw_controlcenter_panel(
     data: &ControlCenterData,
     _bg_origin: (f32, f32),
 ) {
-    debug_assert_eq!((w, h), (CC_W, CC_H));
+    debug_assert!((CC_W..=2 * CC_W).contains(&w));
     let l = cc_layout();
     let s = w as f32 / CC_W as f32;
 
-    // Shared Obsidian Precision Glass capsule bmgseline.
     design::obsidian_capsule(canvas, w, h, CC_RADIUS * s);
-
-    // --- Header: "Control Center" + charging/wattage sub-label on left;
-    // clock (when non-empty) + sculpted glass battery pill badge on right. ---
-    let hdr_cy = (HEADER_Y + HEADER_H * 0.5) * s;
-    let right = (l.header.x + l.header.w) * s;
-    let mut right_edge = right;
-    if let Some(pct) = data.battery_pct {
-        let badge_w = draw_battery_badge(canvas, w, h, ui_font, pct, s, right, hdr_cy);
-        right_edge = right - badge_w - 9.0 * s;
-    }
-    if !data.time_hhmm.is_empty() {
-        let clk_st = design::Style::new(design::T_SUB * s, design::INK);
-        let clk_w = design::text_mid_r(
-            canvas,
-            w,
-            h,
-            ui_font,
-            &data.time_hhmm,
-            right_edge,
-            hdr_cy,
-            clk_st,
-        );
-        right_edge -= clk_w + 10.0 * s;
-    }
-
-    let title_st = design::Style::new(design::T_SUB * s, design::INK);
-    let title_w = design::text_mid(
-        canvas,
-        w,
-        h,
-        ui_font,
-        "Control Center",
-        l.header.x * s,
-        hdr_cy,
-        title_st,
-    );
-    if let Some(src) = &data.power_source_text {
-        let sub_x = l.header.x * s + title_w + 8.0 * s;
-        let max_w = (right_edge - sub_x - 4.0 * s).max(0.0);
-        if max_w > 24.0 * s {
-            let sub_st = design::Style::new(design::T_MICRO * s, design::INK3);
-            let sub = design::ellipsize(ui_font, src, max_w, sub_st);
-            design::text_mid(canvas, w, h, ui_font, &sub, sub_x, hdr_cy, sub_st);
-        }
-    }
-
-    // --- Header divider ---
-    design::rule(
-        canvas,
-        w,
-        h,
-        l.header_divider.x * s,
-        l.header_divider.y * s,
-        l.header_divider.w * s,
-        0.10,
-    );
-
+    // Submenus own their header, so the back control never overlaps a second title.
     if cc_bt_submenu_open() {
         draw_bt_submenu(canvas, w, h, ui_font, icon_font, data, &l);
         return;
@@ -3810,19 +3530,37 @@ pub fn draw_controlcenter_panel(
         return;
     }
 
-    // --- Toggle grid: 2x2 Obsidian Precision Glass tiles ---
+    let cy = l.header.cy() * s;
+    let right = (l.header.x + l.header.w) * s;
+    let clock = crate::clock_font().unwrap_or(ui_font);
+    let style = header_clock_style(s);
+    // Reserve the same space during the moving-clock handoff. The battery
+    // and power information stay put as the time lands at the right edge.
+    let clock_slot = 68.0 * s;
+    if !data.time_hhmm.is_empty() {
+        design::text_mid_r(canvas, w, h, clock, &data.time_hhmm, right, cy, style);
+    }
+    let title_w = design::text_mid(canvas, w, h, ui_font, "Control Center", l.header.x * s,
+                                   cy, design::Style::new(17.0 * s, design::INK));
+    let mut edge = right - clock_slot - 6.0 * s;
+    if let Some(pct) = data.battery_pct {
+        edge -= draw_battery_badge(canvas, w, h, ui_font, pct, s, edge, cy) + 3.0 * s;
+    }
+    if let Some(src) = &data.power_source_text {
+        let max_w = edge - (l.header.x + 12.0) * s - title_w;
+        let st = design::Style::new(11.0 * s, design::INK3);
+        let text = design::ellipsize(design::ui_regular(), src, max_w, st);
+        design::text_mid_r(canvas, w, h, design::ui_regular(), &text, edge, cy, st);
+    }
+
+    let p = design::palette();
     for (i, def) in TOGGLES.iter().enumerate() {
         let pill = l.toggle_pills[i];
         let on = data.toggle(def.key);
-        let active = on && (def.key != ToggleKey::Bluetooth || data.bluetooth_available);
-        let disc_d = 30.0;
-        let disc_r = disc_d * 0.5;
+        let active = on && (def.key != Tile::System(ToggleKey::Bluetooth) || data.bluetooth_available);
         let disc_cx = pill.x + 27.0;
         let disc_cy = pill.cy();
-
-        let _ = (disc_r, disc_d, i);
-        let p = design::palette();
-        let bg_a = if active { 0.11 } else { 0.04 };
+        let bg_a = if active { 0.12 } else { 0.052 };
         design::fill_rr_alpha(
             canvas,
             w,
@@ -3836,14 +3574,16 @@ pub fn draw_controlcenter_panel(
             bg_a,
         );
         let glyph_col = if active {
-            p.foreground
+            design::disc(canvas, w, h, disc_cx * s, disc_cy * s, 17.0 * s, p.accent);
+            p.on_accent
         } else {
-            p.foreground_muted
+            design::fill_rr_alpha(canvas, w, h, (disc_cx - 17.0) * s, (disc_cy - 17.0) * s,
+                                  34.0 * s, 34.0 * s, 17.0 * s, p.foreground, 0.065);
+            p.ink2()
         };
-
         let glyph_rgb = (glyph_col[0], glyph_col[1], glyph_col[2]);
-        if def.key == ToggleKey::Focus {
-            draw_focus_target_scaled(
+        if def.key == Tile::Caffeine8 {
+            draw_coffee(
                 canvas,
                 w,
                 h,
@@ -3866,12 +3606,22 @@ pub fn draw_controlcenter_panel(
             );
         }
 
-        let has_chev = def.key == ToggleKey::Bluetooth;
+        if def.key == Tile::Caffeine8 {
+            let x = (pill.x + pill.w - 43.0) * s;
+            let y = disc_cy * s;
+            design::fill_rr_alpha(canvas, w, h, x, y - 9.0*s, 31.0*s, 18.0*s, 9.0*s,
+                                  if active { p.accent } else { p.foreground }, if active { 1.0 } else { 0.18 });
+            let t = data.caffeine8.position(std::time::Instant::now());
+            let stretch = (4.0 * t * (1.0 - t)).max(0.0) * 2.5;
+            let cx = x + (9.0 + 13.0*t)*s;
+            design::fill_rr(canvas, w, h, cx - (6.5 + stretch)*s, y - 6.5*s,
+                            (13.0 + 2.0*stretch)*s, 13.0*s, 6.5*s,
+                            if active { p.on_accent } else { p.foreground });
+        }
+        let has_chev = def.key == Tile::System(ToggleKey::Bluetooth);
         if has_chev {
-            let btn_r = 11.0;
             let btn_cx = pill.x + pill.w - 19.0;
             let btn_cy = pill.cy();
-            let _ = btn_r;
             let c_col = if active { design::INK2 } else { design::INK3 };
             draw_chevron_right(
                 canvas,
@@ -3885,8 +3635,9 @@ pub fn draw_controlcenter_panel(
         }
 
         let tx = pill.x + 52.0;
-        let ax_text_w = if has_chev { pill.w - 52.0 - 30.0 } else { pill.w - 52.0 - 12.0 };
-        let name_st = design::Style::new(12.5 * s, design::INK);
+        let trailing = if has_chev { 30.0 } else if def.key == Tile::Caffeine8 { 48.0 } else { 12.0 };
+        let ax_text_w = pill.w - 52.0 - trailing;
+        let name_st = design::Style::new(13.5 * s, design::INK);
         let sub_col = if active { design::INK2 } else { design::INK3 };
         let reg = design::ui_regular();
         let sub_st = design::Style::new(11.0 * s, sub_col);
@@ -3949,8 +3700,8 @@ pub fn draw_controlcenter_panel(
         design::palette().foreground,
         0.04,
     );
-    let bell_cx = l.notif_card.x + 24.0;
-    let bell_cy = l.notif_card.cy();
+    let bell_cx = l.bell_circle.cx();
+    let bell_cy = l.bell_circle.cy();
     let bell_ink = if unread > 0 { design::INK } else { design::INK3 };
     draw_icon(
         canvas,
@@ -3964,22 +3715,18 @@ pub fn draw_controlcenter_panel(
         (bell_ink[0], bell_ink[1], bell_ink[2]),
     );
 
-    let n_tx = (l.notif_card.x + 48.0) * s;
-    let n_max_w = (l.notif_card.w - 48.0 - 28.0) * s;
+    let n_tx = l.notif_title.x * s;
+    let n_max_w = l.notif_title.w * s;
     let reg = design::ui_regular();
     let title_st = design::Style::new(13.0 * s, design::INK);
     let sub_st = design::Style::new(11.0 * s, design::INK3);
-    let th = design::line_h(ui_font, title_st);
-    let sh = design::line_h(reg, sub_st);
-    let n_top = l.notif_card.y * s + (l.notif_card.h * s - (th + sh + 2.0 * s)) * 0.5;
-
     let title_str = match data.notification_count {
         None => "Notifications".to_string(),
         Some(0) => "All caught up".to_string(),
         Some(1) => "1 unread".to_string(),
         Some(count) => format!("{count} unread"),
     };
-    let sub_str = if data.focus_on {
+    let sub_str = if crate::notifications::dnd_enabled() {
         "Alerts silenced"
     } else {
         "Open notification center"
@@ -3987,15 +3734,15 @@ pub fn draw_controlcenter_panel(
     let title_str = design::ellipsize(ui_font, &title_str, n_max_w, title_st);
     let sub_str = design::ellipsize(reg, sub_str, n_max_w, sub_st);
 
-    design::text(canvas, w, h, ui_font, &title_str, n_tx, n_top, title_st);
-    design::text(
+    design::text_mid(canvas, w, h, ui_font, &title_str, n_tx, l.notif_title.cy() * s, title_st);
+    design::text_mid(
         canvas,
         w,
         h,
         reg,
         &sub_str,
         n_tx,
-        n_top + th + 2.0 * s,
+        l.notif_sub.cy() * s,
         sub_st,
     );
     draw_chevron_right(
@@ -4018,9 +3765,9 @@ pub fn draw_controlcenter_panel(
         POWER_Y * s,
         CC_CONTENT_W * s,
         POWER_H * s,
-        10.0 * s,
+        16.0 * s,
         p_col,
-        0.04,
+        0.052,
     );
     let level = live_power_level() as usize;
     let seg_pad = 3.0;
@@ -4042,7 +3789,7 @@ pub fn draw_controlcenter_panel(
                 seg_y * s,
                 seg_w * s,
                 seg_h * s,
-                7.5 * s,
+                13.0 * s,
                 p_col,
                 0.115,
             );
@@ -4062,43 +3809,15 @@ pub fn draw_controlcenter_panel(
     }
 }
 
-/// Thumb centre x for a slider level: the fill end, clamped so the
-/// thumb stays inside the 14 px panel pad at 0% and clear of the
-/// end-button at 100%.
-/// The raw mapping is `track.x + track.w * level` (exact at every
-/// interior level). The centre is then clamped to
-/// [track.x + THUMB_D/2, track.x + track.w - THUMB_D/2]: with
-/// THUMB_D = 28 that is [28, 376], so at 0% the thumb spans [14, 42]
-/// (flush with the track start, inside the pad — never x = 0) and at
-/// 100% [362, 390] (clear of the 396..424 hit-rect).
-/// `thumb_level()` is the inverse used by press/drag in main.rs, so
-/// the outer 14 px are dead zones where the level cannot move while
-/// the thumb stands still. Pure geometry, unit-tested below.
+/// The visual handle travels inside the track. Keep the full 28 px touch target.
 pub fn thumb_cx(track: Rect, level: f32) -> f32 {
-    let level = level.clamp(0.0, 1.0);
-    let x = track.x + track.w * level;
-    x.clamp(track.x + THUMB_D / 2.0, track.x + track.w - THUMB_D / 2.0)
+    track.x + THUMB_D * 0.5 + (track.w - THUMB_D) * level.clamp(0.0, 1.0)
 }
 
-/// Inverse of `thumb_cx` for pointer input: level from a panel-local
-/// x. Inside the thumb travel this is the exact `(px - track.x) /
-/// track.w` mapping; outside it saturates to 0 / 1, so a drag in the
-/// outer THUMB_D/2 px cannot move the level while the thumb stands
-/// still.
 pub fn thumb_level(track: Rect, px: f32) -> f32 {
-    let raw = ((px - track.x) / track.w).clamp(0.0, 1.0);
-    let edge = THUMB_D / 2.0 / track.w;
-    if raw <= edge {
-        0.0
-    } else if raw >= 1.0 - edge {
-        1.0
-    } else {
-        raw
-    }
+    ((px - track.x - THUMB_D * 0.5) / (track.w - THUMB_D)).clamp(0.0, 1.0)
 }
 
-/// One slider row: icon + label above left, tabular % above right,
-/// `ui::slider_bar` aligned with `track`, and optional glass circular chevron button.
 fn draw_slider(
     canvas: &mut [u8],
     w: u32,
@@ -4110,9 +3829,8 @@ fn draw_slider(
     label_rect: Rect,
     track: Rect,
     end_btn: Option<Rect>,
-    level: f32,
+    level: Option<f32>,
 ) {
-    let level = level.clamp(0.0, 1.0);
     let s = w as f32 / CC_W as f32;
     let label_cy = (label_rect.y + label_rect.h * 0.5) * s;
 
@@ -4127,20 +3845,20 @@ fn draw_slider(
         label_cy,
         design::Style::new(design::T_BODY * s, design::INK),
     );
-    draw_tabular_pct(
-        canvas,
-        w,
-        h,
-        ui_font,
-        (level * 100.0).round() as i32,
-        (label_rect.x + label_rect.w) * s,
-        label_cy,
-        design::Style::new(design::T_BODY * s, design::INK3),
-    );
-
-    let bar_h = 14.0 * s;
+    let readout = design::Style::new(12.0 * s, design::INK3);
+    let right = (label_rect.x + label_rect.w) * s;
+    let bar_h = THUMB_D * s;
     let bar_y = track.cy() * s - bar_h * 0.5;
-    design::slider_bar(canvas, w, h, track.x * s, bar_y, track.w * s, bar_h, level);
+    if let Some(level) = level {
+        let level = level.clamp(0.0, 1.0);
+        draw_tabular_pct(canvas, w, h, ui_font, (level * 100.0).round() as i32,
+                         right, label_cy, readout);
+        design::slider_bar(canvas, w, h, track.x * s, bar_y, track.w * s, bar_h, level);
+    } else {
+        design::text_mid_r(canvas, w, h, ui_font, "—", right, label_cy, readout);
+        design::fill_rr_alpha(canvas, w, h, track.x * s, (track.cy()-2.75) * s,
+                              track.w * s, 5.5 * s, 2.75 * s, design::ink(), 0.13);
+    }
 
     if let Some(btn) = end_btn {
         // Pure minimal: clean chevron directly on black.
@@ -4167,18 +3885,13 @@ mod iter85_tests {
     #[test]
     fn panel_sized_to_content_no_dead_band() {
         let l = cc_layout();
-        // Panel bottom margin below the power row is exactly 14.
-        assert!((l.panel.h - (l.power_buttons[0].y + l.power_buttons[0].h) - 14.0).abs() < 1e-6);
-        // 14 px from the card to the power row — no dead band at the tail.
-        assert!((l.power_buttons[0].y - (l.notif_card.y + l.notif_card.h) - 14.0).abs() < 1e-6);
-        // No inter-section gap exceeds 14 (old layout: 75 above the
-        // card, 56 below it).
-        let grid_bottom = l.toggle_pills[2].y + l.toggle_pills[2].h;
-        assert!((l.display_label.y - grid_bottom - 12.0).abs() < 1e-6);
-        assert!((l.display_track.y - (l.display_label.y + 14.0) - 4.0).abs() < 1e-6);
-        assert!((l.sound_label.y - (l.display_track.y + l.display_track.h) - 14.0).abs() < 1e-6);
-        assert!((l.sound_track.y - (l.sound_label.y + 14.0) - 4.0).abs() < 1e-6);
-        assert!((l.notif_card.y - (l.sound_track.y + l.sound_track.h) - 14.0).abs() < 1e-6);
+        let gap = |a: Rect, b: Rect| b.y - (a.y + a.h);
+        assert_eq!(gap(l.toggle_pills[2],l.display_label),20.0);
+        assert_eq!(gap(l.display_label,l.display_track),4.0);
+        assert_eq!(gap(l.display_track,l.sound_label),6.0);
+        assert_eq!(gap(l.sound_label,l.sound_track),4.0);
+        assert_eq!(gap(l.sound_track,l.notif_card),10.0);
+        assert_eq!(gap(l.notif_card,l.power_buttons[0]),18.0);
     }
 
     #[test]
@@ -4186,11 +3899,12 @@ mod iter85_tests {
         let l = cc_layout();
         let inside = |r: Rect| {
             r.x >= CC_PAD
-                && r.y >= 32.0
+                && r.y >= CC_PAD
                 && r.x + r.w <= CC_W as f32 - CC_PAD
                 && r.y + r.h <= CC_H as f32
         };
         assert!(inside(l.bt_back));
+        assert!(l.bt_back.y + l.bt_back.h + 12.0 <= l.bt_power_pill.y);
         assert!(inside(l.bt_power_pill));
         assert!(inside(l.bt_devices_card));
         for row in l.bt_device_rows {
@@ -4224,7 +3938,7 @@ mod iter85_tests {
     #[test]
     fn sound_submenu_layout_fits_the_panel() {
         let l = cc_layout();
-        assert!(l.sound_card.y >= l.header_divider.y + 10.0);
+        assert!(l.sound_card.y >= l.bt_back.y + l.bt_back.h);
         assert!(l.sound_card.y + l.sound_card.h <= CC_H as f32);
         for row in l.sound_rows {
             assert!(row.y >= l.sound_card.y);
@@ -4250,25 +3964,24 @@ mod iter85_tests {
     #[test]
     fn notification_card_sized_to_content() {
         let l = cc_layout();
-        // iter91: 8 px padding (was 12): bell top = card top + 8,
-        // sub line ends ~379, card bottom = 379 + 8.
-        assert!((l.bell_circle.y - l.notif_card.y - 8.0).abs() < 1e-6);
-        assert!((l.notif_card.y + l.notif_card.h - (l.notif_sub.y + 13.0) - 8.0).abs() < 1e-6);
-        assert!((l.notif_card.h - 91.0).abs() < 1e-6);
-        // Panel bottom margin below the power row is still exactly 14.
-        assert!((l.panel.h - (l.power_buttons[0].y + l.power_buttons[0].h) - 14.0).abs() < 1e-6);
+        assert_eq!(l.notif_card.h,56.0);
+        assert_eq!(l.bell_circle.cy(), l.notif_card.cy());
+        assert!(l.bell_circle.x + l.bell_circle.w < l.notif_title.x);
+        assert!(l.notif_title.y + l.notif_title.h < l.notif_sub.y);
+        for r in [l.bell_circle, l.notif_title, l.notif_sub] {
+            assert!(l.notif_card.contains(r.x,r.y));
+            assert!(l.notif_card.contains(r.x+r.w,r.y+r.h));
+        }
     }
 
-    // iter91: R3 + frost + header divider + chevron restyle.
+    // Surface and control geometry.
     #[test]
-    fn panel_height_447_no_dead_band() {
+    fn power_row_has_balanced_bottom_inset() {
         let l = cc_layout();
-        assert!((l.panel.h - 447.0).abs() < 1e-6);
-        assert_eq!(CC_H, 447);
-        // No inter-section gap exceeds 14 (old layout: 75 above the
-        // card, 56 below it); card top still 296, so the Sound->card
-        // gap is still exactly 14.
-        assert!((l.notif_card.y - (l.sound_track.y + l.sound_track.h) - 14.0).abs() < 1e-6);
+        assert_eq!(l.panel.h,434.0);
+        for button in l.power_buttons {
+            assert_eq!(l.panel.h - button.y - button.h, CC_PAD);
+        }
     }
 
     #[test]
@@ -4287,16 +4000,32 @@ mod iter85_tests {
     }
 
     #[test]
-    fn header_divider_groups_header() {
+    fn header_uses_clear_space_before_the_first_tile() {
         let l = cc_layout();
-        // 1 px hairline, full content width, between the header row
-        // bottom (HEADER_Y + HEADER_H = 24) and the grid top (36).
-        assert!((l.header_divider.y - 30.0).abs() < 1e-6);
-        assert!((l.header_divider.h - 1.0).abs() < 1e-6);
-        assert!((l.header_divider.x - CC_PAD).abs() < 1e-6);
-        assert!((l.header_divider.w - CC_CONTENT_W).abs() < 1e-6);
-        assert!(l.header_divider.y > l.header.y + l.header.h);
-        assert!(l.header_divider.y + l.header_divider.h < GRID_Y);
+        assert!(l.toggle_pills[0].y - l.header.y - l.header.h >= 12.0);
+        for s in [1.0, 1.5, 2.0] {
+            let (w, h) = ((CC_W as f32 * s) as u32, (CC_H as f32 * s) as u32);
+            let mut pixels = vec![0; (w*h*4) as usize];
+            draw_controlcenter_panel(&mut pixels, w, h, crate::ui_font(), None,
+                                     &ControlCenterData::video_defaults(), (0.0, 0.0));
+            let at = |y: f32| { let i = (w * (y*s) as u32 + w/2) as usize * 4; &pixels[i..i+4] };
+            for y in 44..52 { assert_eq!(at(y as f32), at(43.0)); }
+        }
+    }
+
+    #[test]
+    fn caffeine8_only_reports_on_for_a_granted_lease() {
+        use crate::caffeine8::Status;
+        let mut data = ControlCenterData::video_defaults();
+        let tile = &TOGGLES[1];
+        assert_eq!(tile.name, "caffeine8");
+        assert_eq!(data.subtext(tile), "Off");
+        for state in [Status::Starting, Status::On, Status::Unavailable, Status::Off] {
+            data.caffeine8.status = state;
+            assert_eq!(data.toggle(tile.key), state == Status::On);
+            let next = merge_snapshot_preserving_pending(ControlCenterData::video_defaults(), &data, [0;3]);
+            assert_eq!(next.caffeine8.status, state);
+        }
     }
 
     #[test]
@@ -4307,8 +4036,8 @@ mod iter85_tests {
         assert_eq!(C_END_BTN_CHEVRON, (140, 146, 152));
         let l = cc_layout();
         for btn in [l.display_end_btn, l.sound_end_btn] {
-            assert!((btn.w - 28.0).abs() < 1e-6);
-            assert!((btn.h - 36.0).abs() < 1e-6);
+            assert!((btn.w - 24.0).abs() < 1e-6);
+            assert!((btn.h - 44.0).abs() < 1e-6);
         }
     }
 
@@ -4565,24 +4294,14 @@ mod iter85_tests {
     }
 
     #[test]
-    fn sliders_thick_end_button_full_height() {
+    fn slider_accessories_clear_the_track() {
         let l = cc_layout();
-        assert!((l.display_track.h - 36.0).abs() < 1e-6);
-        assert!((l.sound_track.h - 36.0).abs() < 1e-6);
-        // End-button HIT rects span the full track height (row action,
-        // not a 28x28 square) and sit at the same y as their track.
-        // iter86: only the drawing changed (bare chevron) — the rects
-        // and this test are unchanged.
-        for (track, btn) in [
-            (l.display_track, l.display_end_btn),
-            (l.sound_track, l.sound_end_btn),
-        ] {
-            assert!((btn.h - track.h).abs() < 1e-6);
-            assert!((btn.y - track.y).abs() < 1e-6);
+        for (track,btn) in [(l.display_track,l.display_end_btn), (l.sound_track,l.sound_end_btn)] {
+            assert_eq!(track.h,28.0);
+            assert_eq!(btn.cy(),track.cy());
+            assert!(btn.h>=track.h && btn.x>track.x+track.w);
+            assert!(btn.y+btn.h < l.notif_card.y);
         }
-        // The iter27 no-op point (panel-local (219, 303)) still clears
-        // the Sound track hit area (track + 4 px slack ends at 298).
-        assert!(l.sound_track.y + l.sound_track.h + 4.0 < 303.0);
     }
 
     #[test]
@@ -4596,103 +4315,51 @@ mod iter85_tests {
     }
 
     #[test]
-    fn thumb_spans_full_track_at_0_and_100_iter107() {
-        // iter107: the raw centre mapping spans the FULL track
-        // (`track.x + track.w * level`), so fill end and handle centre
-        // agree at every interior level.
-        // iter133 (this test's contract): the centre is clamped to the
-        // thumb's half-width, so at 0% the thumb spans [track.x,
-        // track.x + 28] = [14, 42] — inside the 14 px panel pad, never
-        // x = 0 — and at 100% [362, 390], clear of the end-button hit
-        // rect (396..424). The name is kept from iter107.
+    fn thumb_input_round_trips_every_percent() {
         let l = cc_layout();
         for track in [l.display_track, l.sound_track] {
-            assert!((thumb_cx(track, 0.0) - (track.x + THUMB_D / 2.0)).abs() < 1e-6);
-            assert!((thumb_cx(track, 1.0) - (track.x + track.w - THUMB_D / 2.0)).abs() < 1e-6);
-            assert!((thumb_cx(track, 0.5) - track.cx()).abs() < 1e-6);
-            // The level -> x mapping itself is unchanged at interior
-            // levels; only the outer 14 px are clamped.
-            for level in [0.25f32, 0.5, 0.75] {
-                assert!((thumb_cx(track, level) - (track.x + track.w * level)).abs() < 1e-6);
+            assert_eq!(thumb_cx(track,0.0),track.x+6.0);
+            assert_eq!(thumb_cx(track,1.0),track.x+track.w-6.0);
+            assert_eq!(thumb_cx(track,0.5),track.cx());
+            for i in 0..=100 {
+                let level = i as f32/100.0;
+                assert!((thumb_level(track,thumb_cx(track,level))-level).abs()<1e-5);
             }
-            // Pad containment at 0%: left edge == track.x == CC_PAD (14).
-            assert!((thumb_cx(track, 0.0) - THUMB_D / 2.0 - track.x).abs() < 1e-6);
-            assert!(thumb_cx(track, 0.0) - THUMB_D / 2.0 >= 0.0);
-            assert!(thumb_cx(track, 1.0) + THUMB_D / 2.0 <= CC_W as f32);
-            // Chevron clearance at 100%: thumb right edge 390, the
-            // chevron's left tip is at end_btn.cx() - 7*0.7 = 405.1.
-            assert!(thumb_cx(track, 1.0) + THUMB_D / 2.0 < 405.1);
         }
-        assert!((THUMB_D - 28.0).abs() < 1e-6);
     }
 
     #[test]
-    fn slider_fill_end_is_square_and_visible_iter107() {
-        // iter107: the fill's leading edge is the value edge. The
-        // construction in draw_slider is: rounded left cap
-        // [track.x, track.x + 2*TRACK_R] + sharp rect
-        // [track.x + TRACK_R, track.x + fill_w]. This test pins the
-        // geometry that makes the fill MEASURABLE: (a) the sharp rect
-        // ends exactly at the drawn fill end for every checklist level;
-        // (b) the thumb (Ø28) leaves 4-logical-px slivers top/bottom
-        // of the 36-tall track where the fill is not occluded, so the
-        // square end is visible there.
-        // iter133: the fill now ends at the CLAMPED thumb centre
-        // (`thumb_cx`), so fill and handle never disagree; the fill is
-        // empty at 0% and spans the thumb travel otherwise.
+    fn slider_clamps_drags_and_preserves_hit_slack() {
         let l = cc_layout();
-        for track in [l.display_track, l.sound_track] {
-            for level in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-                let fill_end = thumb_cx(track, level);
-                let fill_w = if level > 0.0 { fill_end - track.x } else { 0.0 };
-                // (c) fill end == thumb centre (draw_slider uses this
-                // exact expression for fill_w); 0% is empty and 100%
-                // stops THUMB_D/2 short of the track end.
-                assert!((fill_end - thumb_cx(track, level)).abs() < 1e-6);
-                assert!((thumb_cx(track, 0.0) - track.x - THUMB_D / 2.0).abs() < 1e-6);
-                assert!((track.x + track.w - thumb_cx(track, 1.0) - THUMB_D / 2.0).abs() < 1e-6);
-                // (a) sharp-rect end, for levels where it exists.
-                if fill_w > 2.0 * TRACK_R {
-                    let rect_end = track.x + TRACK_R + (fill_w - TRACK_R);
-                    assert!((rect_end - fill_end).abs() < 1e-6);
-                }
-                // (b) sliver height per side: track half-height minus
-                // thumb radius.
-                assert!((TRACK_H / 2.0 - THUMB_D / 2.0 - 4.0).abs() < 1e-6);
-            }
+        for track in [l.sound_track,l.display_track] {
+            assert_eq!(thumb_level(track, track.x-1.0),0.0);
+            assert_eq!(thumb_level(track, track.x+track.w+1.0),1.0);
+            assert_eq!((track.h-THUMB_D)*0.5,8.0);
         }
     }
 
     #[test]
     fn live_display_tracks_system() {
-        // iter94: the frozen-0.58 contract is gone — `live()` returns
-        // the refresher's cached LIVE brightness (seed 0.58 until the
-        // first poll lands ~100-300 ms after daemon start). `live()`
-        // itself stays cache-only (no spawn on the calling thread —
-        // structural, see `live()` docs); this test asserts the cached
-        // value tracks the system reader once the first poll has run.
-        // (The first poll is immediate on refresher spawn; allow up to
-        // ~6 s for the thread + two `brightnessctl` spawns.)
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
         let mut d = ControlCenterData::live();
-        while std::time::Instant::now() < deadline {
-            if let Some(lv) = live_display_level() {
-                if (d.display_level - lv).abs() < 0.02 {
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+        while !d.ready && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
             d = ControlCenterData::live();
         }
-        assert!((0.0..=1.0).contains(&d.display_level));
+        assert!(d.ready);
         if let Some(lv) = live_display_level() {
-            assert!(
-                (d.display_level - lv).abs() < 0.02,
-                "cached display {} vs live reader {}",
-                d.display_level,
-                lv
-            );
+            let cached = d.display_level.expect("working backlight");
+            assert!((0.0..=1.0).contains(&cached));
+            assert!((cached - lv).abs() < 0.02, "cached display {cached} vs live reader {lv}");
         }
+    }
+
+    #[test]
+    fn waiting_for_hardware_keeps_caffeine_independent() {
+        let d = ControlCenterData::default();
+        assert_eq!(d.subtext(&TOGGLES[1]), "Off");
+        assert_eq!(d.subtext(&TOGGLES[0]), "Checking…");
+        assert_eq!((d.display_level, d.sound_level), (None, None));
     }
 
     // iter86: double-click race — flip-parity proofs. Pure logic (no
@@ -4700,10 +4367,9 @@ mod iter85_tests {
     // pieces the fix rests on. Live parity on the real system is
     // re-verified by the verifier after deploy (iter86 re-test script).
 
-    fn all_toggle_keys() -> [ToggleKey; 4] {
+    fn all_toggle_keys() -> [ToggleKey; 3] {
         [
             ToggleKey::Wifi,
-            ToggleKey::Focus,
             ToggleKey::Bluetooth,
             ToggleKey::NightLight,
         ]
@@ -4711,14 +4377,9 @@ mod iter85_tests {
 
     /// The command a job carries must actually flip the state it was
     /// computed from: for directional toggles the last arg is "off" iff
-    /// the toggle was on; Focus is directionless ("-d" always) and flips
-    /// server-side once per invocation.
+    /// the toggle was on.
     fn job_flips_from(job: &ToggleJob, on: bool) {
         match job.key {
-            ToggleKey::Focus => {
-                assert_eq!(job.cmd, "swaync-client");
-                assert_eq!(job.args, vec!["-d".to_string()]);
-            }
             ToggleKey::Wifi | ToggleKey::Bluetooth => {
                 let dir = job.args.last().unwrap();
                 assert_eq!(dir, if on { "off" } else { "on" });
@@ -4833,41 +4494,37 @@ mod iter85_tests {
         }
         assert!(on, "7 flips from OFF must end ON");
         // A second toggle's queue is independent (no cross-talk).
-        assert_eq!(state.pending[toggle_key_index(ToggleKey::Focus)], 0);
+        assert_eq!(state.pending[toggle_key_index(ToggleKey::Wifi)], 0);
     }
 
     #[test]
     fn merge_snapshot_preserves_pending_toggles() {
         // Fresh snapshot says everything is OFF; the cache says BT and
-        // Focus are ON (optimistic flips, commands still queued). With
-        // BT/Focus pending, the merged snapshot must keep the cached ON;
-        // with nothing pending, it must take the snapshot's OFF.
+        // Night Light are on while the commands are queued.
         let mut fresh = ControlCenterData::video_defaults();
         fresh.bluetooth_on = false;
-        fresh.focus_on = false;
+        fresh.night_light_on = false;
         fresh.wifi_on = false;
         fresh.wifi_radio_on = false;
-        fresh.night_light_on = false;
         let mut cached = ControlCenterData::video_defaults();
         cached.bluetooth_on = true;
-        cached.focus_on = true;
-        let mut pending = [0usize; 4];
+        cached.night_light_on = true;
+        let mut pending = [0usize; 3];
         pending[toggle_key_index(ToggleKey::Bluetooth)] = 1;
-        pending[toggle_key_index(ToggleKey::Focus)] = 2;
+        pending[toggle_key_index(ToggleKey::NightLight)] = 2;
         let merged = merge_snapshot_preserving_pending(fresh.clone(), &cached, pending);
         assert!(merged.bluetooth_on, "pending BT keeps cached ON");
-        assert!(merged.focus_on, "pending Focus keeps cached ON");
-        assert!(!merged.night_light_on, "idle NL takes snapshot OFF");
+        assert!(merged.night_light_on, "pending night light keeps cached ON");
         assert!(!merged.wifi_on, "idle Wi-Fi takes snapshot OFF");
-        let merged_idle = merge_snapshot_preserving_pending(fresh, &cached, [0; 4]);
+        let merged_idle = merge_snapshot_preserving_pending(fresh, &cached, [0; 3]);
         assert!(!merged_idle.bluetooth_on, "no pending: snapshot wins");
-        assert!(!merged_idle.focus_on, "no pending: snapshot wins");
+        assert!(!merged_idle.night_light_on, "no pending: snapshot wins");
     }
 
     // iter91: offline render proof — renders the panel with the real
     // fonts and writes raw BGRA (canvas order) to /tmp so PIL can
     // verify discs (w==h), glyph height ratios, the 0% slider (thumb
-    // + track visible), the card colour and the divider WITHOUT a live
+    // + track visible), the card colour and spacing WITHOUT a live
     // deploy. Skips silently when the fonts are absent (e.g. a machine
     // without the Surface fonts); never fails for a missing font.
     // Renders: video defaults (0.58/0.90), both sliders 0%, both 100%.
@@ -4899,12 +4556,12 @@ mod iter85_tests {
         };
         render("video", &ControlCenterData::video_defaults());
         let mut zero = ControlCenterData::video_defaults();
-        zero.display_level = 0.0;
-        zero.sound_level = 0.0;
+        zero.display_level = Some(0.0);
+        zero.sound_level = Some(0.0);
         render("zero", &zero);
         let mut full = ControlCenterData::video_defaults();
-        full.display_level = 1.0;
-        full.sound_level = 1.0;
+        full.display_level = Some(1.0);
+        full.sound_level = Some(1.0);
         render("full", &full);
     }
 
@@ -4917,13 +4574,13 @@ mod iter85_tests {
         d.bluetooth_available = false;
         d.bluetooth_on = false;
         let def = ToggleDef {
-            key: ToggleKey::Bluetooth,
+            key: Tile::System(ToggleKey::Bluetooth),
             name: "Bluetooth",
             icon: "bluetooth",
             glyph_px: 32.0,
         };
         assert_eq!(d.subtext(&def), "No adapter");
-        assert!(!d.toggle(ToggleKey::Bluetooth), "unknown must not read On");
+        assert!(!d.toggle(def.key), "unknown must not read On");
         // A readable, powered-off adapter still says Off.
         d.bluetooth_available = true;
         assert_eq!(d.subtext(&def), "Off");
@@ -5013,91 +4670,28 @@ mod iter85_tests {
     // level (Obsidian Precision Glass overhaul): checks thumb centre and
     // sapphire gradient fill presence/extent on the Sound slider row.
     #[test]
-    fn slider_rendered_value_matches_level_iter107() {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let Some(home) = home else { return };
-        let ui_font = crate::ui_font();
-        let icon_bytes = match std::fs::read(home.join(".local/share/fonts/MaterialSymbolsRounded.ttf")) {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        let icon_font = match Font::from_bytes(icon_bytes, fontdue::FontSettings::default()) {
-            Ok(f) => f,
-            Err(_) => return,
-        };
+    fn slider_pixels_match_pointer_level_at_all_scales() {
         let l = cc_layout();
-        let track = l.sound_track;
-        let bar_h = 14.0f32;
-        let thumb_r = (bar_h * 0.72).clamp(6.0, 10.0);
-        // Canvas is BGRA: [B, G, R, A].
-        let px = |canvas: &[u8], x: i32, y: i32| -> (i32, i32, i32) {
-            let i = ((y as usize) * (CC_W as usize) + (x as usize)) * 4;
-            (canvas[i + 2] as i32, canvas[i + 1] as i32, canvas[i] as i32)
-        };
-        let is_white = |c: (i32, i32, i32)| c.0 > 235 && c.1 > 235 && c.2 > 235;
-        let is_sapphire_fill = |c: (i32, i32, i32)| c.2 > 210 && c.2 - c.0 >= 65;
-
-        for level in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-            let mut data = ControlCenterData::video_defaults();
-            data.display_level = 0.5;
-            data.sound_level = level;
-            let mut canvas = vec![0u8; (CC_W * CC_H * 4) as usize];
-            draw_controlcenter_panel(
-                &mut canvas,
-                CC_W,
-                CC_H,
-                &ui_font,
-                Some(&icon_font),
-                &data,
-                (0.0, 0.0),
-            );
-            let expect_tx = (track.x + thumb_r + (track.w - thumb_r * 2.0).max(0.0) * level)
-                .clamp(track.x + thumb_r * 0.6, track.x + track.w - thumb_r * 0.6);
-
-            // (a) handle centre from the white bbox on the Sound row.
-            let y0 = track.y as i32;
-            let y1 = (track.y + track.h) as i32;
-            let x_lo = (expect_tx as i32 - 20).max(0);
-            let x_hi = (expect_tx as i32 + 20).min(CC_W as i32 - 1);
-            let mut wx0 = i32::MAX;
-            let mut wx1 = i32::MIN;
-            for y in y0..y1 {
-                for x in x_lo..=x_hi {
-                    if is_white(px(&canvas, x, y)) {
-                        wx0 = wx0.min(x);
-                        wx1 = wx1.max(x);
+        for scale in [1.0,1.5,2.0] {
+            let (w,h)=((CC_W as f32*scale) as u32,(CC_H as f32*scale) as u32);
+            for level in [0.0,0.25,0.5,0.75,1.0] {
+                let mut pixels = vec![0; (w*h*4) as usize];
+                for (label,track) in [(l.display_label,l.display_track),(l.sound_label,l.sound_track)] {
+                    draw_slider(&mut pixels,w,h,crate::ui_font(),None,"Test","",label,track,None,Some(level));
+                    let lit = |x:u32,y:f32| pixels[(((y*scale) as u32*w+x)*4+3) as usize]>128;
+                    let range = (track.x*scale) as u32..((track.x+track.w)*scale) as u32;
+                    // Above the slim track only the round handle is visible.
+                    let mut points = range.clone().filter(|&x|lit(x,track.cy()-4.5));
+                    let a = points.next().expect("missing handle");
+                    let b = points.last().expect("empty handle");
+                    let centre = (a+b+1) as f32 * 0.5 / scale;
+                    assert!((centre-thumb_cx(track,level)).abs()<1.0);
+                    for x in range {
+                        let lx = x as f32/scale;
+                        if lx < centre-8.0 && lx>track.x+3.0 {assert!(lit(x,track.cy()));}
+                        if lx > centre+8.0 {assert!(!lit(x,track.cy()));}
                     }
                 }
-            }
-            assert!(wx0 <= wx1, "no white thumb pixels at level {level}");
-            let centre = (wx0 + wx1 + 1) as f32 / 2.0;
-            assert!(
-                (centre - expect_tx).abs() <= 1.2,
-                "handle centre {centre} != {expect_tx} at level {level} (white x {wx0}..{wx1})"
-            );
-
-            // (b) fill presence / rightmost extent on the bar centreline.
-            let mut bx1 = i32::MIN;
-            let cy = track.cy().round() as i32;
-            for y in (cy - 3)..=(cy + 3) {
-                for x in (track.x as i32)..((track.x + track.w) as i32) {
-                    if is_sapphire_fill(px(&canvas, x, y)) {
-                        bx1 = bx1.max(x);
-                    }
-                }
-            }
-            if level == 0.0 {
-                assert_eq!(bx1, i32::MIN, "blue fill present at 0%");
-            } else {
-                let expect_fill_end = track.x + (track.w * level).max(bar_h).min(track.w);
-                let fill_end = bx1 as f32 + 0.5;
-                // Thumb occludes the right end when expect_tx - thumb_r < expect_fill_end.
-                let min_visible_end = (expect_fill_end.min(expect_tx - thumb_r + 1.0)) - 2.0;
-                assert!(
-                    fill_end >= min_visible_end && fill_end <= expect_fill_end + 1.5,
-                    "fill end {fill_end} out of expected range [{min_visible_end}, {}] at level {level}",
-                    expect_fill_end + 1.5
-                );
             }
         }
     }
@@ -5105,7 +4699,7 @@ mod iter85_tests {
 
 
 /// iter98: offline glyph-band measurement — renders one toggle disc exactly
-/// as the panel does (fill_rounded_rect disc + draw_icon / draw_focus_target
+/// as the panel does (fill_rounded_rect disc + draw_icon / draw_coffee
 /// into a logical-size BGRA canvas, same helpers, same icon font) and
 /// measures ink height with the AGREED method (iter94 critic2 E2 / iter95):
 /// fill sampled 20 logical above the centre on the centreline; ink =
@@ -5114,7 +4708,7 @@ mod iter85_tests {
 /// upscales x1.5, so the PRIMARY assertion is the LOGICAL ink height
 /// (deterministic, compositor-independent): phys = logical x 1.5, verified
 /// against every known live pair — logical 26 -> phys 39 (Wi-Fi 35.5/mint,
-/// Bluetooth, Focus, all live 39), logical 27 -> phys 40.5 -> live 40/41
+/// Bluetooth, all live 39), logical 27 -> phys 40.5 -> live 40/41
 /// (Wi-Fi 37.0, NL 31.0), logical 25 -> phys 37.5 -> live 38 (NL 29.0).
 /// A bilinear x1.5 upscale is also measured and printed, but only asserted
 /// loosely (+/-1 row): the compositor's exact filter/phase is unknown.
@@ -5162,8 +4756,8 @@ mod iter98_tests {
             CIRCLE_D / 2.0,
             fill,
         );
-        if name == "focus" {
-            draw_focus_target(&mut canvas, w, h, 60.0, 60.0, glyph_rgb);
+        if name == "coffee" {
+            draw_coffee(&mut canvas, w, h, 60.0, 60.0, 1.0, glyph_rgb);
         } else {
             draw_icon(&mut canvas, w, h, Some(font), name, glyph_px, 60.0, 60.0, glyph_rgb);
         }
@@ -5306,7 +4900,7 @@ mod iter98_tests {
             ("nightlight 29.0 grey (FIX)", "nightlight", 29.0, OFF_GREY, WHITE, [25, 25]),
             ("nightlight 31.0 grey (v0.39)", "nightlight", 31.0, OFF_GREY, WHITE, [27, 27]),
             ("bluetooth 32.0 peri", "bluetooth", 32.0, PERIWINKLE, NAVY, [26, 26]),
-            ("focus procedural peri", "focus", 0.0, PERIWINKLE, NAVY, [26, 26]),
+            ("coffee procedural peri", "coffee", 0.0, PERIWINKLE, NAVY, [26, 26]),
         ];
         println!("iter98 offline glyph band (logical band 24..=26, phys band 36..=39):");
         println!("{:28} {:>10} {:>12}", "case", "log>45/>80", "physBilin>45/>80");
@@ -5316,7 +4910,7 @@ mod iter98_tests {
             let pb = ink_h_phys_bilin(&canvas);
             println!("{:28} {:>4}/{:<5} {:>4}/{:<5}", label, lh[0], lh[1], pb[0], pb[1]);
             assert_eq!(lh, expect_log, "{label}: logical ink {lh:?}, expected {expect_log:?}");
-            if label.contains("(FIX)") || label.contains("bluetooth") || label.contains("focus") || label.contains("(v0.37)") {
+            if label.contains("(FIX)") || label.contains("bluetooth") || label.contains("coffee") || label.contains("(v0.37)") {
                 // Fixed / untouched cases: logical in band, and the bilinear
                 // phys estimate within +/-1 row of the logical prediction.
                 for (k, thr) in [" >45", " >80"].iter().enumerate() {

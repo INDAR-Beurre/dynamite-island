@@ -478,7 +478,7 @@ pub fn action_command(i: usize) -> (&'static str, &'static str) {
     match i {
         0 => ("suspend", "loginctl suspend"),
         1 => ("logout", "loginctl terminate-session $XDG_SESSION_ID"),
-        2 => ("lock", "swaylock -f -c 000000"),
+        2 => ("lock", "dynamite-rust lockscreen"),
         3 => ("reboot", "loginctl reboot"),
         _ => ("poweroff", "loginctl poweroff"),
     }
@@ -516,7 +516,7 @@ mod tests {
             action_command(1),
             ("logout", "loginctl terminate-session $XDG_SESSION_ID")
         );
-        assert_eq!(action_command(2), ("lock", "swaylock -f -c 000000"));
+        assert_eq!(action_command(2), ("lock", "dynamite-rust lockscreen"));
         assert_eq!(action_command(3), ("reboot", "loginctl reboot"));
         assert_eq!(action_command(4), ("poweroff", "loginctl poweroff"));
     }

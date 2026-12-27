@@ -799,29 +799,37 @@ fn halve_rgb(src: &[u8], w: usize, h: usize) -> BlurredWallpaper {
     BlurredWallpaper { data: out, w: hw, h: hh }
 }
 
-/// Decode a JPEG wallpaper straight to logical screen size (iter88):
-/// same output contract as `decode_png_to_logical` (RGB, LOGICAL_W x
-/// LOGICAL_H). zune-jpeg decodes the full frame (RGB8 — its default
-/// output colorspace is RGB); the frame is refused unless it is
-/// exactly w*h*3 bytes, so non-RGB output (CMYK, ...) falls back to
-/// the flat fill instead of misinterpreting bytes. The transient
-/// full frame (~11 MB for 2560x1440) is freed before the blur runs,
-/// and `ensure_loaded` runs `malloc_trim` after a reload, so
-/// steady-state RAM is unchanged. Returns (rgb, LOGICAL_W, LOGICAL_H).
+/// Use libjpeg's scaled IDCT for large wallpapers when djpeg is installed.
+/// The progressive coefficient buffer is released with the short-lived child.
+/// Stream the RGB rows straight into the final image. The portable Rust
+/// decoder remains the fallback on systems without libjpeg-turbo tools.
+fn scaled_jpeg(path: &Path, w: usize, h: usize, dw: usize, dh: usize) -> Option<Vec<u8>> {
+    use std::io::{BufReader, Read};
+    let n = (dw * 8).div_ceil(w).max((dh * 8).div_ceil(h)).clamp(1, 8);
+    let sw = (w * n).div_ceil(8);
+    let sh = (h * n).div_ceil(8);
+    let mut child = Command::new("/usr/bin/djpeg")
+        .args(["-scale", &format!("{n}/8"), "-rgb", "-pnm", "-maxscans", "100"])
+        .stdin(File::open(path).ok()?)
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let result = child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let expected = format!("P6\n{sw} {sh}\n255\n");
+        let mut header = vec![0; expected.len()];
+        reader.read_exact(&mut header).ok()?;
+        if header != expected.as_bytes() {
+            return None;
+        }
+        resize_rows(sw, sh, dw, dh, |row| reader.read_exact(row).ok())
+    });
+    if result.is_none() {
+        let _ = child.kill();
+    }
+    if child.wait().ok()?.success() { result } else { None }
+}
+
 fn decode_jpeg_to_logical(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
-    let bytes = std::fs::read(path).ok()?;
-    let mut dec = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
-    dec.decode_headers().ok()?;
-    let info = dec.info()?;
-    let (w, h) = (info.width as usize, info.height as usize);
-    if w == 0 || h == 0 || w.checked_mul(h)? > MAX_JPEG_PIXELS {
-        return None;
-    }
-    let rgb = dec.decode().ok()?;
-    if rgb.len() != w * h * 3 {
-        return None;
-    }
-    let logical = downsample_to_logical(&rgb, w, h);
+    let logical = decode_wallpaper_rgb(path, LOGICAL_W, LOGICAL_H)?;
     Some((logical, LOGICAL_W, LOGICAL_H))
 }
 
@@ -887,7 +895,11 @@ fn png_row_to_rgb(row: &[u8], ct: png::ColorType, w: usize, out: &mut [u8]) {
 /// own pipeline writes non-interlaced files).
 /// Returns (rgb, LOGICAL_W, LOGICAL_H).
 fn decode_png_to_logical(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
-    use std::collections::VecDeque;
+    let logical = decode_png_sized(path, LOGICAL_W, LOGICAL_H)?;
+    Some((logical, LOGICAL_W, LOGICAL_H))
+}
+
+fn decode_png_sized(path: &Path, dw: usize, dh: usize) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
     let mut decoder = png::Decoder::new(file);
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -907,32 +919,39 @@ fn decode_png_to_logical(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
         return None;
     }
     if interlaced {
-        return decode_png_to_logical_interlaced(&mut reader, w, h);
+        let rgb = png_frame_rgb(&mut reader, w, h)?;
+        return Some(downsample_rgb(&rgb, w, h, dw, dh));
     }
     let (out_ct, _) = reader.output_color_type();
     let line_size = reader.output_line_size(w as u32);
     if line_size == 0 {
         return None;
     }
-    let sx = w as f32 / LOGICAL_W as f32;
-    let sy = h as f32 / LOGICAL_H as f32;
-    let mut out = vec![0u8; LOGICAL_W * LOGICAL_H * 3];
+    resize_rows(w, h, dw, dh, |buf| {
+        let row = reader.next_row().ok()??;
+        png_row_to_rgb(row.data().get(..line_size)?, out_ct, w, buf);
+        Some(())
+    })
+}
+
+/// Shared area-average filter. Keep only the rows intersecting the output row.
+fn resize_rows(w: usize, h: usize, dw: usize, dh: usize,
+               mut read_row: impl FnMut(&mut [u8]) -> Option<()>) -> Option<Vec<u8>> {
+    use std::collections::VecDeque;
+    let sx = w as f32 / dw as f32;
+    let sy = h as f32 / dh as f32;
+    let mut out = vec![0u8; dw * dh * 3];
     // Sliding window of source rows (packed RGB8, w*3 each) covering
     // the logical row being built; at most ceil(sy)+1 rows are ever
     // held (3 rows, ~20 KB, for the 2256x1504 wallpaper).
     let mut window: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
     let mut next_y = 0usize;
-    for ly in 0..LOGICAL_H {
+    for ly in 0..dh {
         let y0 = ((ly as f32 * sy).floor() as usize).min(h - 1);
         let y1 = (((ly + 1) as f32 * sy).ceil() as usize).min(h).max(y0 + 1);
         while next_y < y1 {
-            let row = reader.next_row().ok()??;
-            let data = row.data();
-            if data.len() < line_size {
-                return None;
-            }
             let mut buf = vec![0u8; w * 3];
-            png_row_to_rgb(&data[..line_size], out_ct, w, &mut buf);
+            read_row(&mut buf)?;
             window.push_back((next_y, buf));
             next_y += 1;
         }
@@ -941,7 +960,7 @@ fn decode_png_to_logical(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
         }
         let y0f = ly as f32 * sy;
         let y1f = (ly + 1) as f32 * sy;
-        for lx in 0..LOGICAL_W {
+        for lx in 0..dw {
             let x0f = lx as f32 * sx;
             let x1f = (lx + 1) as f32 * sx;
             let sx0 = (x0f.floor() as usize).min(w - 1);
@@ -966,7 +985,7 @@ fn decode_png_to_logical(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
                     wsum += wt;
                 }
             }
-            let o = (ly * LOGICAL_W + lx) * 3;
+            let o = (ly * dw + lx) * 3;
             if wsum > 0.0 {
                 out[o] = (acc[0] / wsum).round() as u8;
                 out[o + 1] = (acc[1] / wsum).round() as u8;
@@ -974,22 +993,7 @@ fn decode_png_to_logical(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
             }
         }
     }
-    Some((out, LOGICAL_W, LOGICAL_H))
-}
-
-/// Interlaced fallback for `decode_png_to_logical`: one full-frame
-/// buffer via `next_frame`, converted to RGB and downsampled with
-/// the existing area-average path. Only for interlaced wallpapers
-/// (the island's own pipeline writes non-interlaced files); a
-/// frame over 64 MB is refused rather than allocated.
-fn decode_png_to_logical_interlaced(
-    reader: &mut png::Reader<File>,
-    w: usize,
-    h: usize,
-) -> Option<(Vec<u8>, usize, usize)> {
-    let rgb = png_frame_rgb(reader, w, h)?;
-    let logical = downsample_to_logical(&rgb, w, h);
-    Some((logical, LOGICAL_W, LOGICAL_H))
+    Some(out)
 }
 
 /// One-shot full-frame PNG decode to packed RGB8 (any color type after
@@ -1093,36 +1097,33 @@ pub fn decode_wallpaper_rgb(path: &Path, dw: usize, dh: usize) -> Option<Vec<u8>
             if w == 0 || h == 0 || w.checked_mul(h)? > MAX_JPEG_PIXELS {
                 return None;
             }
+            if w * h >= 4_000_000 {
+                if let Some(rgb) = scaled_jpeg(path, w, h, dw, dh) {
+                    return Some(rgb);
+                }
+            }
             let rgb = dec.decode().ok()?;
             if rgb.len() != w * h * 3 {
                 return None;
             }
             (rgb, w, h)
         }
-        ImgFormat::Png => {
-            let file = File::open(path).ok()?;
-            let mut decoder = png::Decoder::new(file);
-            decoder.set_transformations(png::Transformations::normalize_to_color8());
-            let mut reader = decoder.read_info().ok()?;
-            let (w, h) = {
-                let info = reader.info();
-                (info.width as usize, info.height as usize)
-            };
-            if w == 0 || h == 0 || w.checked_mul(h)? > MAX_WALLPAPER_PIXELS {
-                return None;
-            }
-            // One-shot: the frame is held whole, then dropped before
-            // the downsample allocates. Runs once per lock entry.
-            (png_frame_rgb(&mut reader, w, h)?, w, h)
-        }
+        ImgFormat::Png => return decode_png_sized(path, dw, dh),
     };
     Some(downsample_rgb(&rgb, w, h, dw, dh))
 }
 
-/// Reusable blur scratch (iter85): one logical-size buffer shared by
-/// every `box_blur_rgb` call instead of a fresh 4.5 MB allocation
-/// per wallpaper apply.
+/// Reusable blur scratch: freed when collapsing back to idle.
 static BLUR_SCRATCH: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Free temporary blur scratch buffer when returning to idle Collapsed state.
+pub fn release_idle_buffers() {
+    if let Ok(mut s) = BLUR_SCRATCH.lock() {
+        if s.capacity() > 0 {
+            *s = Vec::new();
+        }
+    }
+}
 
 /// Separable box blur (sliding window, O(n) per pass): one horizontal
 /// pass into a temp buffer, then one vertical pass back into `buf`.
@@ -1525,6 +1526,20 @@ mod tests {
             h: LOGICAL_H,
         };
         assert_eq!(bw.sample_frost(752.0, 27.0), neutralise_sample([210, 180, 150]));
+    }
+
+    #[test]
+    fn streamed_resizes_match_whole_frame_area_averages() {
+        let pixels: Vec<u8> = (0..7 * 5 * 3).map(|i| (i * 73) as u8).collect();
+        for (dw, dh) in [(2, 1), (3, 4), (7, 5), (11, 6), (9, 2)] {
+            let mut rows = pixels.chunks_exact(7 * 3);
+            let output = resize_rows(7, 5, dw, dh, |buf| {
+                buf.copy_from_slice(rows.next()?);
+                Some(())
+            }).unwrap();
+            assert_eq!(output, downsample_rgb(&pixels, 7, 5, dw, dh));
+        }
+        assert!(resize_rows(7, 5, 3, 2, |_| None).is_none());
     }
 
     #[test]

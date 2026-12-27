@@ -173,9 +173,9 @@ class TestConfig(DsTestCase):
         values, _ = ds.load_config()
         self.assertEqual(values["bar_height"], ds.DEFAULTS["bar_height"])
 
-    def test_load_bool_only_literal_one_is_true(self):
+    def test_load_bool_matches_the_daemon(self):
         self.write_conf("hover_open=true")
-        self.assertEqual(ds.load_config()[0]["hover_open"], False)  # quirk: raw == "1"
+        self.assertEqual(ds.load_config()[0]["hover_open"], True)
         self.write_conf("hover_open=0")
         self.assertEqual(ds.load_config()[0]["hover_open"], False)
         self.write_conf("hover_open=1")
@@ -539,60 +539,59 @@ class TestHealth(DsTestCase):
         self.assertEqual(popen.calls, [["nohup", os.path.join(self.tmp,
                                                               "static-dictation")]])
 
-    def test_caffeinate_active(self):
+    def test_caffeine8_status_reads_daemon_state(self):
+        status = os.path.join(self.tmp, "status")
+        self.patch("CAFFEINE_STATUS_FILE", status)
+        sock = os.path.join(self.tmp, "sock")
+        self.patch("ISLAND_SOCK", sock)
+        self.assertEqual(ds.caffeine8_status(), "off", "stopped island is always off")
+        open(sock, "w").close()
+        with open(status, "w", encoding="utf-8") as fh:
+            fh.write("on")
+        self.assertEqual(ds.caffeine8_status(), "on")
+        self.assertTrue(ds.caffeine8_active())
+        with open(status, "w", encoding="utf-8") as fh:
+            fh.write("unavailable")
+        self.assertEqual(ds.caffeine8_status(), "unavailable")
+        self.assertFalse(ds.caffeine8_active())
+
+    def test_set_caffeine8_is_session_scoped_and_idempotent(self):
+        status = os.path.join(self.tmp, "status")
+        sock = os.path.join(self.tmp, "sock")
+        self.patch("CAFFEINE_STATUS_FILE", status)
+        self.patch("ISLAND_SOCK", sock)
+        open(sock, "w").close()
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            with open(status, "w", encoding="utf-8") as fh:
+                fh.write("on" if argv[-1] == "caffeine8-on" else "off")
+            return subprocess.CompletedProcess(argv, 0)
+
+        with mock.patch.object(ds.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(ds.time, "sleep", lambda _s: None):
+            self.assertEqual(ds.set_caffeine8(True), "on")
+            self.assertEqual(ds.set_caffeine8(False), "off")
+        self.assertEqual(calls, [
+            [ds.ISLAND_BIN, "caffeine8-on"],
+            [ds.ISLAND_BIN, "caffeine8-off"],
+        ])
+        self.assertFalse(any("sudo" in c for c in calls),
+                         "settings must never edit system sleep policy")
+
+    def test_set_caffeine8_does_not_fake_success_when_daemon_fails(self):
+        status = os.path.join(self.tmp, "status")
+        sock = os.path.join(self.tmp, "sock")
+        self.patch("CAFFEINE_STATUS_FILE", status)
+        self.patch("ISLAND_SOCK", sock)
+        open(sock, "w").close()
+        with open(status, "w", encoding="utf-8") as fh:
+            fh.write("unavailable")
         with mock.patch.object(ds.subprocess, "run",
-                               RunRecorder(stdout="handle-lid-switch")):
-            self.assertTrue(ds.caffeinate_active())
-        with mock.patch.object(ds.subprocess, "run", RunRecorder(stdout="none")):
-            self.assertFalse(ds.caffeinate_active())
-        with mock.patch.object(ds.subprocess, "run",
-                               lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError)):
-            self.assertFalse(ds.caffeinate_active(), "missing tool -> inactive")
-
-    def _caffeinate_sandbox(self):
-        dropin = os.path.join(self.tmp, "lid.conf")
-        disabled = dropin + ".disabled"
-        self.patch("LID_DROPIN", dropin)
-        self.patch("LID_DROPIN_DISABLED", disabled)
-        self.patch("CAFFEINATE_BIN", os.path.join(self.tmp, "caffeinate"))
-        return dropin, disabled
-
-    def _state(self, results):
-        it = {"i": 0}
-
-        def fake():
-            idx = min(it["i"], len(results) - 1)
-            it["i"] += 1
-            return results[idx]
-        return fake
-
-    def test_set_caffeinate_on_spawns_and_restores_dropin(self):
-        dropin, disabled = self._caffeinate_sandbox()
-        with open(disabled, "w"):
-            pass
-        run, popen = RunRecorder(), RunRecorder()
-        with mock.patch.object(ds.subprocess, "run", run), \
-             mock.patch.object(ds.subprocess, "Popen", popen), \
-             mock.patch.object(ds, "caffeinate_active", self._state([False, True])), \
-             mock.patch.object(ds.time, "sleep", lambda s: None):
-            self.assertTrue(ds.set_caffeinate(True))
-        self.assertEqual(run.calls, [["sudo", "-n", "mv", disabled, dropin]],
-                         "disabled drop-in restored first")
-        self.assertEqual(popen.calls, [[ds.CAFFEINATE_BIN]])
-
-    def test_set_caffeinate_off_stops_and_disables_dropin(self):
-        dropin, disabled = self._caffeinate_sandbox()
-        with open(dropin, "w"):
-            pass
-        run, popen = RunRecorder(), RunRecorder()
-        with mock.patch.object(ds.subprocess, "run", run), \
-             mock.patch.object(ds.subprocess, "Popen", popen), \
-             mock.patch.object(ds, "caffeinate_active", self._state([False])), \
-             mock.patch.object(ds.time, "sleep", lambda s: None):
-            self.assertFalse(ds.set_caffeinate(False))
-        self.assertEqual(run.calls[0], [ds.CAFFEINATE_BIN, "stop"])
-        self.assertEqual(run.calls[1], ["sudo", "-n", "mv", dropin, disabled])
-        self.assertEqual(popen.calls, [])
+                               return_value=subprocess.CompletedProcess([], 0)), \
+                mock.patch.object(ds.time, "sleep", lambda _s: None):
+            self.assertEqual(ds.set_caffeine8(True), "unavailable")
 
 
 class TestDependencies(DsTestCase):

@@ -1745,7 +1745,7 @@ fn draw_header(
             "Syncing…",
             rx,
             cy,
-            ch,
+            s,
             ui::ACCENT_WASH_TOP,
             ui::ACCENT_WASH_BOT,
             ui::ACCENT,
@@ -1766,7 +1766,7 @@ fn draw_header(
             &lbl,
             rx,
             cy,
-            ch,
+            s,
             ui::ACCENT_WASH_TOP,
             ui::ACCENT_WASH_BOT,
             ui::ACCENT,
@@ -1787,7 +1787,7 @@ fn draw_header(
             &lbl,
             rx,
             cy,
-            ch,
+            s,
             ui::SURF1_TOP,
             ui::SURF1_BOT,
             ui::INK2,
@@ -2010,7 +2010,7 @@ pub fn draw_clipboard_panel(
     font: &Font,
     font_regular: &Font,
 ) {
-    debug_assert_eq!(w, PANEL_W);
+    debug_assert!((PANEL_W..=2 * PANEL_W).contains(&w));
     let s = w as f32 / PANEL_W as f32;
 
     // 1. Obsidian Precision Glass capsule fill + subtle top sapphire bloom.
@@ -2271,11 +2271,13 @@ mod tests {
     // --- panel sizing ---
 
     #[test]
-    fn panel_height_matches_obsidian_glass_geometry() {
+    fn clipboard_rows_keep_bottom_padding() {
         assert_eq!(panel_height_for(0), 220);
-        assert_eq!(panel_height_for(1), 160); // 102 + 44 + 14 = 160
-        assert_eq!(panel_height_for(6), 405); // 102 + 5*49 + 44 + 14 = 405
-        assert_eq!(panel_height_for(8), 503); // 102 + 7*49 + 44 + 14 = 503
+        for n in 1..=MAX_VISIBLE_ROWS {
+            let last_bottom = ROW_Y0 + (n-1) as f32 * ROW_PITCH + ROW_H;
+            assert_eq!(panel_height_for(n) as f32 - last_bottom, 20.0);
+        }
+        assert_eq!(panel_height_for(MAX_VISIBLE_ROWS),498);
     }
 
     // --- filtering on a local cache (no global state) ---

@@ -1647,7 +1647,7 @@ pub fn draw_music_panel(
     _icon_font: Option<&fontdue::Font>,
     data: &MusicData,
 ) {
-    debug_assert_eq!((w, h), (PANEL_W, PANEL_H));
+    debug_assert!((PANEL_W..=2 * PANEL_W).contains(&w));
     let s = w as f32 / PANEL_W as f32;
 
     // (a) Left editorial clock block: large crisp time + weekday + date in `ui::INK3`.
@@ -2175,7 +2175,8 @@ mod tests {
         ui::obsidian_capsule(&mut buf, PANEL_W, PANEL_H, 20.0);
         draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, None, &MusicData::idle());
         let well_bg = px_at(&buf, PANEL_W, (col_x0 + 10.0) as i32, 30);
-        assert!(well_bg[0] >= 20 && well_bg[2] >= 28, "idle media glass card bg={well_bg:?}");
+        assert_eq!(well_bg, px_at(&buf, PANEL_W, 24, 15));
+        assert!((70..87).any(|y| (-48..48).any(|dx| px_at(&buf,PANEL_W,col_cx as i32+dx,y)[0]>160)));
 
         // Active playback: luminous sapphire play/pause button at (col_cx, CTRL_CY).
         let mut buf = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
@@ -2185,9 +2186,9 @@ mod tests {
         d.length_secs = 225;
         draw_music_panel(&mut buf, PANEL_W, PANEL_H, &font, None, &d);
         let btn_rim = px_at(&buf, PANEL_W, (col_cx + 8.0) as i32, CTRL_CY as i32);
-        assert!(btn_rim[2] > btn_rim[0], "sapphire primary transport disc={btn_rim:?}");
-        assert_eq!(px_at(&buf, PANEL_W, (col_cx - 3.0) as i32, CTRL_CY as i32), ui::ON_ACCENT);
-        assert_eq!(px_at(&buf, PANEL_W, (col_cx + 3.0) as i32, CTRL_CY as i32), ui::ON_ACCENT);
+        assert_eq!(btn_rim, ui::ink());
+        assert_eq!(px_at(&buf, PANEL_W, (col_cx - 3.0) as i32, CTRL_CY as i32), ui::on_accent());
+        assert_eq!(px_at(&buf, PANEL_W, (col_cx + 3.0) as i32, CTRL_CY as i32), ui::on_accent());
     }
 
     // iter87: print the live geometry for the integrator (transport
@@ -2305,7 +2306,7 @@ mod tests {
     }
 
     #[test]
-    fn artwork_well_renders_with_dominant_glow_and_rounded_frame() {
+    fn artwork_has_rounded_corners_and_no_color_bleed() {
         let font = load_test_font();
         let art_x0 = COL_X1 - ART_SIZE;
         let tile_cx = (art_x0 + ART_SIZE * 0.5) as i32;
@@ -2334,7 +2335,9 @@ mod tests {
         assert_eq!(px_at(&buf, PANEL_W, tile_cx, tile_cy), [220, 60, 70]);
         // Ambient dominant-color glow warms the obsidian pixels left of the artwork well.
         let glow_px = px_at(&buf, PANEL_W, (art_x0 - 4.0) as i32, tile_cy);
-        assert!(glow_px[0] > glow_px[2] + 12, "ambient art glow={glow_px:?}");
+        let outside = px_at(&buf, PANEL_W, 24, 15);
+        assert_eq!(glow_px, outside);
+        assert_eq!(px_at(&buf, PANEL_W, art_x0 as i32, ART_TILE_Y as i32),outside);
     }
 
     // iter106: the live-repaint fingerprint - pure over fixtures.

@@ -206,42 +206,20 @@ pub const PANEL_H: u32 = 262; // iter89: was 280 — whole column shifted -18, p
 /// Subtle cool-slate ink for weekend column headers (`Sa Su`).
 const WEEKEND_HEADER_INK: [u8; 3] = ui::INK3;
 const CHEV_BTN_R: f32 = 11.0;
-const CHEV_BTN_CY: f32 = CHEV_CY + 3.0;
+const CHEV_BTN_CY: f32 = CHEV_CY;
 
 const TITLE_PX: f32 = 14.0;
-const TITLE_CY: f32 = 22.0; // iter89: 25.5 -> 7.2 (first ink ~5 px below panel top)
+const TITLE_CY: f32 = CHEV_CY;
 // Month chevrons (iter36 a6b — RESTORED, new purpose): iter24 removed
 // them because the nav discs already cycled menus, but the discs cycle
 // MENUS, not months. These ‹ › flank the title and change the
 // DISPLAYED month (CalMonth press). Glyphs are ASCII "<" ">" (16 px,
 // guaranteed in Quicksand — ‹ › U+2039/U+203A coverage is unverified).
 // Title span ~124..218 at 12.3 px, so chevrons at x 40 / 302 are clear.
-// CHEV_CY (iter121: was 6.53, iter116: was TITLE_CY - 2.0 = 5.2):
-//   SCREEN-calibrated, NOT the font-model value — but the iter116
-//   calibration DOUBLE-COUNTED the glyph-offset difference. The font
-//   model (glyph_band_offset '<' = 4.74 vs 'N' = 3.37) predicts
-//   7.2 + 3.37 - 4.74 = 5.83. Two v0.53 screenshots agreed the
-//   chevrons sat 1.33 logical ABOVE the title band centre at 5.2, so
-//   iter116 set 6.53 = 5.2 + 1.33 — but that 1.33 already contained
-//   the +0.67 glyph-offset difference (cal-measure-iter116: title
-//   +3.13, chevrons +3.80). Two fresh iter121 shots of the v0.54
-//   render (chev121-calendar.png, md5 f5ffa0a2…, bbox AND luminance
-//   centroid, both chevrons: L +0.58/+0.67, R +0.66/+0.67) agree the
-//   chevrons sit +0.67 logical BELOW the title at 6.53 — exactly the
-//   double-counted 0.67 (one physical px). 5.86 = 6.53 - 0.67 zeroes
-//   the SCREEN delta and agrees with the font model (5.83) to 0.03.
-//   The canvas now carries the chevrons ~AT the title band centre
-//   (model delta +0.03), not +0.70 below it — the +0.70 canvas offset
-//   in the iter88 render test was the double-count; do NOT restore
-//   it. '>' sits ~0.16 logical higher than '<' (its band centre is
-//   12 font units higher), so with one shared CHEV_CY the right
-//   chevron lands -0.16 logical (0.24 phys) off the title on screen
-//   — inside tolerance, no split constant. Do NOT "fix" this back to
-//   6.53 without a fresh on-screen measurement: the screen is the
-//   graded artifact.
+// Vector chevrons share the title’s optical centre and the pointer hit box.
 pub const CHEV_LEFT_CX: f32 = 33.0;
 pub const CHEV_RIGHT_CX: f32 = 309.0;
-pub const CHEV_CY: f32 = 20.8; // iter121: was 6.53 (iter116) — screen-calibrated, see above
+pub const CHEV_CY: f32 = 24.0;
 pub const CHEV_PX: f32 = 16.0;
 pub const CHEV_HIT: f32 = 14.0; // half-size of the 28x28 hit box.
 const WEEKDAY_CY: f32 = 54.0; // iter89: 54 -> 36 (whole column -18, keeps title->weekday gap)
@@ -540,7 +518,7 @@ pub fn draw_calendar_panel_with_offset(
     font: &fontdue::Font,
     offset: i32,
 ) {
-    debug_assert_eq!((w, h), (PANEL_W, PANEL_H));
+    debug_assert!((PANEL_W..=2 * PANEL_W).contains(&w));
     let s = w as f32 / PANEL_W as f32;
 
     // Live date — computed at every draw, never hardcoded.
@@ -559,7 +537,7 @@ pub fn draw_calendar_panel_with_offset(
     let year_txt = year.to_string();
     let year_w = ui::width(font, &year_txt, year_st);
     let title_x = w as f32 * 0.5 - (month_w + space_w + year_w) * 0.5;
-    let title_top = (TITLE_CY - TITLE_PX * 0.36) * s;
+    let title_top = TITLE_CY * s - ui::line_h(font, month_st) * 0.5;
     ui::text(canvas, w, h, font, month_name, title_x, title_top, month_st);
     ui::text(
         canvas,
@@ -592,11 +570,9 @@ pub fn draw_calendar_panel_with_offset(
         }
     }
 
-    // Subtle hairline separator between header and weekday row (below y=20).
-    ui::rule(canvas, w, h, 20.0 * s, 21.5 * s, 302.0 * s, 0.06);
 
     // (c) Weekday row (`Mo..Su`, subtle distinction on `Sa Su`).
-    let caps_top = (WEEKDAY_CY - ui::T_MICRO * 0.36) * s;
+    let caps_top = WEEKDAY_CY * s - ui::line_h(font, ui::Style::new(ui::T_MICRO * s, ui::INK2)) * 0.5;
     for (col, label) in WEEKDAYS.iter().enumerate() {
         let ink = if show_today && col == today_col {
             ui::ACCENT
@@ -849,32 +825,17 @@ mod tests {
     }
 
     #[test]
-    fn calendar_month_chevrons_present_iter36() {
-        // iter36 a6b REVERSES the iter24 removal: the nav discs cycle
-        // MENUS, not months, so the panel gets its own ‹ › again — they
-        // change the DISPLAYED month (CalMonth). Renders the real panel
-        // with the real font and asserts the chevron bboxes are BRIGHT
-        // (ink present) while the title still survives the 1.5x upscale.
-        // Skips (does not fail) where the fonts are absent.
-        let Some(bold) = load_font(&["Quicksand-Bold.ttf", "Quicksand.ttf"]) else {
-            return;
-        };
-        let mut canvas = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_calendar_panel(&mut canvas, PANEL_W, PANEL_H, &bold);
-        for (lx0, lx1, name) in [(35u32, 46u32, "left"), (297u32, 308u32, "right")] {
-            let peak = bbox_peak(&canvas, PANEL_W, PANEL_H, lx0, 0, lx1, 17); // iter89: chevrons at CHEV_CY 5.2 (iter121: 5.86 screen-calibrated), band ~0..12
-            assert!(
-                peak >= 100.0,
-                "{name} chevron bbox peak = {peak}, expected >= 100: the month chevrons must be drawn"
-            );
+    fn calendar_header_has_both_arrows_and_a_title() {
+        for scale in [1, 2] {
+            let (w,h) = (PANEL_W*scale, PANEL_H*scale);
+            let mut canvas = vec![0; (w*h*4) as usize];
+            draw_calendar_panel(&mut canvas,w,h,crate::ui_font());
+            for cx in [CHEV_LEFT_CX, CHEV_RIGHT_CX] {
+                let peak = bbox_peak(&canvas,w,h,(cx as u32-6)*scale,18*scale,(cx as u32+6)*scale,30*scale);
+                assert!(peak > 130.0, "missing arrow at {cx} ({scale}x)");
+            }
+            assert!(bbox_peak(&canvas,w,h,120*scale,14*scale,222*scale,34*scale) > 205.0);
         }
-        // Control: the title must survive the upscale — if it does not,
-        // the harness (not the chevrons) is dimming everything.
-        let title_peak = upscale_peak(&canvas, PANEL_W, PANEL_H, 1.5, 120, 0, 222, 18); // iter89: title at TITLE_CY 7.2, band ~1..13
-        assert!(
-            title_peak >= 240.0,
-            "title peak after 1.5x upscale = {title_peak:.0}, expected >= 240"
-        );
     }
 
     // iter36 a6b: month shifting wraps the year boundary; chevrons hit.
@@ -890,14 +851,14 @@ mod tests {
 
     #[test]
     fn chevron_hit_zones() {
-        // iter89: hit-test centre follows CHEV_CY (iter121: 5.86).
-        assert_eq!(chevron_hit(40.0, CHEV_CY), Some(-1));
-        assert_eq!(chevron_hit(302.0, CHEV_CY), Some(1));
-        assert_eq!(chevron_hit(171.0, CHEV_CY), None); // title centre
-        assert_eq!(chevron_hit(40.0, 19.0), Some(-1)); // just inside the +/-14 box (5.86 + 14 = 19.86)
-        assert_eq!(chevron_hit(40.0, 25.5), None); // old centre now outside the box
-        assert_eq!(chevron_hit(40.0, 100.0), None); // below the title row
-        assert_eq!(chevron_hit(40.0, CHEV_CY + CHEV_HIT + 1.0), None); // just below the box
+        for (cx,dir) in [(CHEV_LEFT_CX,-1), (CHEV_RIGHT_CX,1)] {
+            for sign in [-1.0,1.0] {
+                assert_eq!(chevron_hit(cx, CHEV_BTN_CY + sign*CHEV_HIT),Some(dir));
+                assert_eq!(chevron_hit(cx, CHEV_BTN_CY + sign*(CHEV_HIT+1.0)),None);
+                assert_eq!(chevron_hit(cx + sign*(CHEV_HIT+1.0), CHEV_BTN_CY),None);
+            }
+        }
+        assert_eq!(chevron_hit(171.0,TITLE_CY),None);
     }
 
     #[test]
@@ -916,123 +877,26 @@ mod tests {
 
     // iter88: chevron band centres == title band centre (rendered, real font).
     #[test]
-    fn chevrons_share_title_row_iter88() {
-        let Some(bold) = load_font(&["Quicksand-Bold.ttf", "Quicksand.ttf"]) else {
-            return;
+    fn chevrons_align_with_rendered_title() {
+        let (w,h) = (PANEL_W*2,PANEL_H*2);
+        let mut canvas = vec![0; (w*h*4) as usize];
+        draw_calendar_panel(&mut canvas,w,h,crate::ui_font());
+        let centre = |a:i32,b:i32| {
+            let mut rows = (24..74).filter(|y| (a..b).any(|x| canvas_luma(&canvas,w,h,x,*y)>90.0));
+            let first = rows.next().expect("empty header");
+            (first + rows.last().unwrap() + 1) as f32 / 4.0
         };
-        let mut canvas = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        draw_calendar_panel(&mut canvas, PANEL_W, PANEL_H, &bold);
-        // Band centre = (first + last ink row) / 2 in the given x-window.
-        let band_centre = |x0: u32, x1: u32, y0: u32, y1: u32, thr: f32| -> f32 {
-            let mut lo = u32::MAX;
-            let mut hi = 0u32;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    if canvas_luma(&canvas, PANEL_W, PANEL_H, x as i32, y as i32) > thr {
-                        lo = lo.min(y);
-                        hi = hi.max(y);
-                    }
-                }
-            }
-            (lo + hi) as f32 / 2.0
-        };
-        // Cross-check the constant against the real font metrics: the
-        // '<' glyph at CHEV_PX sits lower than the title caps at TITLE_PX
-        // by (chev_off - title_off), so the font model predicts CHEV_CY
-        // = TITLE_CY + title_off - chev_off = 5.83. CHEV_CY (5.86) is
-        // within 0.03 of the model — the iter116 screen calibration
-        // (6.53) overshot by the double-counted 0.67; see the
-        // constant's comment. If this assertion fails, the font
-        // changed: re-measure ON SCREEN, do not "fix" the constant
-        // back to the model value.
-        let title_off = glyph_band_offset(&bold, 'N', TITLE_PX);
-        let chev_off = glyph_band_offset(&bold, '<', CHEV_PX);
-        let predicted = TITLE_CY + title_off - chev_off;
-        eprintln!("iter88 metrics: title_off={title_off:.2} chev_off={chev_off:.2} predicted_chev_cy={predicted:.2} CHEV_CY={CHEV_CY}");
-        assert!(
-            (predicted - CHEV_CY).abs() <= 1.0,
-            "predicted chevron cy {predicted:.2} vs CHEV_CY {CHEV_CY} — screen calibration is 5.86, model is 5.83; re-measure on screen if the font changed"
-        );
-        // Ground truth on the rendered canvas (windows fixed iter116 —
-        // they were y 15..40 pre-iter89 and asserted nothing). The canvas
-        // now carries the chevrons ~AT the title band centre (model
-        // delta +0.03): iter116's +0.70 canvas offset was the
-        // double-count — two fresh iter121 shots agree the screen
-        // delta at CHEV_CY 6.53 was +0.67, so CHEV_CY = 5.86 aligns
-        // them ON SCREEN. Assert the canvas offset is the calibrated
-        // one. Centroids are sub-pixel; the integer-row bbox centres
-        // are printed alongside.
-        let title_c = band_centre(105, 237, 0, 18, 200.0);
-        let left_c = band_centre(35, 46, 0, 18, 100.0);
-        let right_c = band_centre(297, 308, 0, 18, 100.0);
-        // Luminance-weighted centroid y of the ink in the window.
-        let band_centroid = |x0: u32, x1: u32, y0: u32, y1: u32, thr: f32| -> f32 {
-            let mut wsum = 0.0f32;
-            let mut ysum = 0.0f32;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let l = canvas_luma(&canvas, PANEL_W, PANEL_H, x as i32, y as i32);
-                    if l > thr {
-                        wsum += l;
-                        ysum += l * y as f32;
-                    }
-                }
-            }
-            if wsum == 0.0 {
-                f32::NAN
-            } else {
-                ysum / wsum
-            }
-        };
-        let title_m = band_centroid(105, 237, 0, 18, 200.0);
-        let left_m = band_centroid(35, 46, 0, 18, 100.0);
-        let right_m = band_centroid(297, 308, 0, 18, 100.0);
-        eprintln!("iter88 bands: title={title_c} left={left_c} right={right_c}");
-        eprintln!("iter116 centroids: title={title_m:.2} left={left_m:.2} right={right_m:.2}");
-        // The rendered chevron bands must match the draw-path model
-        // (CHEV_CY + the glyph's own band offset) within 0.6 logical:
-        // this pins the RENDERING faithful to the constant. The bar is
-        // 0.6, not 0.4: the luminance centroid is integer-row
-        // quantized, so a sub-row CHEV_CY shift can flip a centroid by
-        // a full row (iter121: both centroids moved exactly -1.00 for
-        // a -0.67 constant shift, 6.53 -> 5.86; the bbox centres in the
-        // same run, title=10 left=10.5 right=10, agree the canvas is
-        // aligned). 0.6 still catches a >=1-row systematic error. Note the
-        // measured title centroid (11.00 in Nov) sits ~0.43 BELOW the
-        // model cap centre (10.57) because the title string carries
-        // lowercase ink — so the chevrons are compared to the MODEL
-        // centres, not the measured title centroid (month-name
-        // dependent). The constant's VALUE (5.86) is pinned by
-        // chev_cy_screen_calibrated_iter116 below, not here: these
-        // expectations move with CHEV_CY by construction.
-        let chev_off_right = glyph_band_offset(&bold, '>', CHEV_PX);
-        for (m, expected, name) in [
-            (left_m, CHEV_CY + chev_off, "left"),
-            (right_m, CHEV_CY + chev_off_right, "right"),
-        ] {
-            assert!(
-                (m - expected).abs() <= 0.6,
-                "{name} chevron canvas centroid {m:.2} vs draw-path model {expected:.2} (CHEV_CY + glyph offset)"
-            );
+        let title = centre(200,484);
+        for arrow in [centre(54,78), centre(606,630)] {
+            assert!((title-arrow).abs() <= 1.5, "title {title}, arrow {arrow}");
         }
     }
 
     #[test]
-    fn chev_cy_screen_calibrated_iter116() {
-        // Tripwire: CHEV_CY = 5.86 is SCREEN-calibrated (fresh v0.54
-        // measurement, CHEV-MEASURE iter121: two settled shots
-        // chev121-calendar.png, md5 f5ffa0a2527fc2ebe06a517bcc85c3e9 —
-        // chevrons +0.67 logical vs the title band centre at 6.53,
-        // so 6.53 - 0.67 = 5.86; fontdue model predicts 5.83, agrees
-        // within 0.03. The 6.53 value overshot: the v0.53 reading it
-        // was derived from was depressed one rounding step by the
-        // integer glyph blit — see chev-measure-iter121.md §4.)
-        // Change this value ONLY with a fresh on-screen measurement,
-        // and update the constant's comment + this test together.
-        assert!(
-            (CHEV_CY - 5.86).abs() < 0.01,
-            "CHEV_CY = {CHEV_CY}, expected the screen-calibrated 5.86 — see the constant's comment"
-        );
+    fn month_buttons_clear_weekday_labels() {
+        assert!(CHEV_CY - CHEV_HIT >= 8.0);
+        assert!(CHEV_CY + CHEV_HIT < WEEKDAY_CY - ui::T_MICRO);
+        assert_eq!(chevron_hit(CHEV_LEFT_CX, WEEKDAY_CY),None);
     }
 
     // iter88: no dead band below the grid — panel bottom sits just under
@@ -1063,31 +927,17 @@ mod tests {
 
 
     #[test]
-    fn today_badge_renders_sapphire_pill_and_glass_chevrons() {
-        let Some(bold) = load_font(&["Quicksand-Bold.ttf", "Quicksand.ttf"]) else {
-            return;
-        };
-        let mut canvas = vec![0u8; (PANEL_W * PANEL_H * 4) as usize];
-        ui::obsidian_capsule(&mut canvas, PANEL_W, PANEL_H, 20.0);
-        draw_calendar_panel(&mut canvas, PANEL_W, PANEL_H, &bold);
-
-        // Glass chevron button rim above '<' should lift above plain obsidian canvas.
-        let top_btn_y = (CHEV_BTN_CY - CHEV_BTN_R + 1.0).round() as usize;
-        let idx = (top_btn_y * PANEL_W as usize + CHEV_LEFT_CX as usize) * 4;
-        assert!(canvas[idx] > 25, "circular glass chevron button should render");
-
-        // Today cell should have luminous sapphire disc (blue > red) around the edge.
-        let (y, m, d) = local_today();
-        let (_, (tc, tr)) = month_grid(y, m, d);
-        let sx = (COL_X[tc] + TODAY_R - 3.0).round() as usize;
-        let sy = ROW_Y[tr].round() as usize;
-        let ti = (sy * PANEL_W as usize + sx) * 4;
-        assert!(
-            canvas[ti] > canvas[ti + 2] + 40,
-            "today disc should be luminous sapphire (B={}, R={})",
-            canvas[ti],
-            canvas[ti + 2]
-        );
+    fn today_badge_has_a_legible_date_and_clear_edge() {
+        let mut canvas = vec![0; (PANEL_W*PANEL_H*4) as usize];
+        ui::obsidian_capsule(&mut canvas,PANEL_W,PANEL_H,20.0);
+        draw_calendar_panel(&mut canvas,PANEL_W,PANEL_H,crate::ui_font());
+        let (y,m,d) = local_today();
+        let (_, (col,row)) = month_grid(y,m,d);
+        let (cx,cy) = (COL_X[col] as i32,ROW_Y[row] as i32);
+        let luma = |x,y| canvas_luma(&canvas,PANEL_W,PANEL_H,x,y);
+        let fill = luma(cx + 9,cy);
+        assert!(fill > luma(cx+14,cy) + 100.0);
+        assert!((cy-6..cy+6).any(|y| (cx-7..cx+7).any(|x| luma(x,y)+90.0 < fill)), "today number must contrast with badge");
     }
 
 }

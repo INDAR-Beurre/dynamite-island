@@ -175,6 +175,31 @@ impl Easing {
     /// the monotone curves, overshoots slightly past 1 for EaseOutBack
     /// and Spring. Callers must not assume `<= 1.0` except for the
     /// monotone curves (EaseOutQuad, EaseOutCubic, Linear).
+    /// Exact normalized underdamped harmonic step response evaluated over `dur_s`.
+    /// Smoothly cancels the tiny residual at `p = 1.0` so `0 -> 0.0` and `1 -> 1.0`
+    /// with zero snap at the end of a spring morph.
+    pub fn spring_at(zeta: f32, omega: f32, dur_s: f32, p: f32) -> f32 {
+        let p = p.clamp(0.0, 1.0);
+        if p <= 0.0 {
+            return 0.0;
+        }
+        if p >= 1.0 {
+            return 1.0;
+        }
+        let z = zeta.clamp(0.05, 0.95);
+        let root = (1.0 - z * z).sqrt();
+        let wd = omega * root;
+        let eval = |u: f32| {
+            let t = u * dur_s;
+            let exp = (-z * omega * t).exp();
+            let phase = wd * t;
+            1.0 - exp * (phase.cos() + (z / root) * phase.sin())
+        };
+        let v = eval(p);
+        let end = eval(1.0);
+        v + (1.0 - end) * p * p * p
+    }
+
     pub fn apply(self, p: f32) -> f32 {
         let p = p.clamp(0.0, 1.0);
         match self {
@@ -188,16 +213,8 @@ impl Easing {
                 1.0 + c3 * (p - 1.0).powi(3) + c1 * (p - 1.0).powi(2)
             }
             Easing::Spring { zeta, omega } => {
-                // Normalised underdamped step response, evaluated at time
-                // t = p * MORPH_DURATION. zeta < 1 required; clamp the
-                // caller out of the overdamped regime.
-                let zeta = zeta.clamp(0.05, 0.95);
-                let t = p * MORPH_DURATION_MS as f32 / 1000.0;
-                let wd = omega * (1.0 - zeta * zeta).sqrt();
-                let exp = (-zeta * omega * t).exp();
-                let phase = wd * t;
-                1.0 - exp
-                    * (phase.cos() + (zeta / (1.0 - zeta * zeta).sqrt()) * phase.sin())
+                let dur = MORPH_DURATION_MS as f32 / 1000.0;
+                Self::spring_at(zeta, omega, dur, p)
             }
         }
     }
@@ -318,6 +335,16 @@ pub struct Morph {
     easing: Easing,
 }
 
+impl MorphFrame {
+    /// Pulse about the existing hit centre and stay inside the stage margin.
+    pub fn disc_scale(&self) -> f32 {
+        let t = self.raw_progress;
+        if t <= 0.0 || t >= 1.0 { return 1.0; }
+        let wave = (std::f32::consts::TAU * t).sin();
+        1.0 - 0.12 * wave * (1.0 - t) + 0.06 * wave * wave
+    }
+}
+
 impl Morph {
     /// General constructor. `duration` is normally 233 ms (the growth
     /// phase); pass anything else only for tests or for the lockscreen's
@@ -414,6 +441,9 @@ impl Morph {
     /// instant), then 0..1 across the SETTLE_MS tail, 1 (topped out) after.
     /// Morphs with no growing dimension report 1.0 the moment growth ends.
     fn settle_t(&self, now: Instant) -> f32 {
+        if matches!(self.easing, Easing::Spring { .. }) {
+            return if now.duration_since(self.start) >= self.duration { 1.0 } else { 0.0 };
+        }
         let elapsed = now.duration_since(self.start);
         if elapsed < self.duration {
             return 0.0;
@@ -472,11 +502,38 @@ impl Morph {
     /// `frame_for_raw`).
     fn frame_with(&self, raw: f32, over: f32, done: bool) -> MorphFrame {
         let raw = raw.clamp(0.0, 1.0);
-        let p = self.easing.apply(raw);
+        let is_spring = matches!(self.easing, Easing::Spring { .. });
+        let p = match self.easing {
+            Easing::Spring { zeta, omega } => {
+                Easing::spring_at(zeta, omega, self.duration.as_secs_f32().max(0.05), raw)
+            }
+            other => other.apply(raw),
+        };
         let mut geom = self.from.lerp(self.to, p);
-        // r1d §2: after growth, growing dims swell past the target by the
-        // measured overshoot factors and decay back over SETTLE_MS.
-        if over != 0.0 {
+        if is_spring && raw > 0.0 && raw < 1.0 {
+            // The sides lead the bottom edge, with rounder corners during
+            // the stretch. Keep the cached text at its native pixel size.
+            let stretch = 4.0 * p * (1.0 - p).max(0.0);
+            geom.height -= (self.to.height - self.from.height) * 0.055 * stretch;
+            geom.radius += 12.0 * stretch;
+            if p > 1.0 {
+                // Soften the rebound relative to the *destination*. A tall
+                // menu closing to a small clock must never crush the pill.
+                let rebound = |value: f32, target: f32| {
+                    let delta = value - target;
+                    target + delta / (1.0 + delta.abs() / (0.067 * target).max(1.0))
+                };
+                geom.width = rebound(geom.width, self.to.width)
+                    .min((crate::STAGE_W as f32 - 2.0 * crate::STAGE_PAD_X).max(self.to.width));
+                geom.height = rebound(geom.height, self.to.height);
+            }
+        }
+        // Never allow underdamped collapse/rounding to produce zero/negative geometry.
+        geom.width = geom.width.max(24.0);
+        geom.height = geom.height.max(16.0);
+        geom.radius = geom.radius.clamp(0.0, geom.width.min(geom.height) * 0.5);
+        // Only add the legacy settle tail on monotone curves; Spring owns its bounce.
+        if !is_spring && over != 0.0 {
             if self.to.width > self.from.width {
                 geom.width += (self.to.width * W_OVERSHOOT).min((self.to.width - self.from.width) * OVERSHOOT_TRAVEL) * over;
             }
@@ -484,17 +541,12 @@ impl Morph {
                 geom.height += (self.to.height * H_OVERSHOOT).min((self.to.height - self.from.height) * OVERSHOOT_TRAVEL) * over;
             }
         }
-        // Outgoing: 1 -> 0 over RAW time 0..OUTGOING_FADE_END (unchanged
-        // — the burst measurements pinned this wall-clock timing).
+        // Outgoing: 1 -> 0 over RAW time 0..OUTGOING_FADE_END.
         let out_t = smoothstep(0.0, OUTGOING_FADE_END, raw);
-        // Incoming: 0 -> 1 over EASED progress INCOMING_FADE_START..1.0
-        // (iter18 S1 fix, iter33 start 0.5 -> 0.8): the fade starts
-        // when the shell is 80% grown, so content is never sliced by
-        // the capsule edge. Keying to eased progress is the point —
-        // it IS the shell-width progress. On the quad curve the window
-        // opens at raw ~0.55 (~129 ms of 233) — the reference content
-        // itself only appears in the last ~30% of the growth poses.
-        let in_t = smoothstep(INCOMING_FADE_START, 1.0, p);
+        // Incoming: on spring curves start revealing earlier so elastic growth
+        // reveals content crisply as the shell reaches the target width.
+        let in_start = if is_spring { 0.55 } else { INCOMING_FADE_START };
+        let in_t = smoothstep(in_start, 1.0, p.clamp(0.0, 1.0));
         // During the settle tail progress is eased-pinned at 1.0, so
         // in_t is 1.0 and out_t is 0.0: settled content stays fully
         // opaque while the geometry envelope decays.
@@ -899,5 +951,36 @@ mod tests {
         );
         let approx = |got: f32, want: f32| (got - want).abs() < 0.01;
         assert!(approx(grown, 1.0 - (1.0 - raw) * (1.0 - raw)));
+    }
+}
+
+#[cfg(test)]
+mod spring_bounds {
+    use super::*;
+
+    #[test]
+    fn largest_menus_rebound_without_clipping_or_squashing_the_clock() {
+        let pill = Geometry::new(67.0, 25.0, 12.5);
+        let tall = Geometry::new(610.0, 800.0, 20.0);
+        let wide = Geometry::new(1100.0, 270.0, 20.0);
+        for (a,b) in [(pill, tall), (tall, pill), (tall, wide), (wide, pill)] {
+            let t = Instant::now();
+            let m = Morph::new_at(a,b,Duration::from_millis(300),
+                                  Easing::Spring { zeta: 0.55, omega: 32.0 },t);
+            let mut peak = 0.0f32;
+            for ms in 0..=300 {
+                let f = m.frame_at(t + Duration::from_millis(ms));
+                assert!((62.0..=1100.0).contains(&f.width));
+                assert!((23.0..=880.0).contains(&f.height));
+                assert!(f.radius <= f.height.min(f.width) * 0.5);
+                assert!(f.width + 2.0 * (crate::NAV_DISC_GAP + (1.0 + f.disc_scale()) * crate::NAV_DISC_R) <= crate::STAGE_W as f32);
+                peak = peak.max(f.height);
+                if ms == 300 {
+                    assert!(f.done);
+                    assert_eq!((f.width, f.height, f.radius, f.disc_scale()), (b.width, b.height, b.radius, 1.0));
+                }
+            }
+            if b == tall { assert!(peak > b.height + 10.0); }
+        }
     }
 }

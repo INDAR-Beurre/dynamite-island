@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import warnings
 
@@ -29,7 +30,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
-APP_VERSION = "2.0"
+APP_VERSION = "2.1"
 HOME = os.path.expanduser("~")
 XDG_CONFIG = GLib.get_user_config_dir()
 
@@ -53,9 +54,10 @@ DICT_SUPERVISOR = os.path.join(HOME, "rust-island-build", "tools", "dictation",
                                "scripts", "dictation_supervisor.sh")
 DICT_PROC = "tools/dictation/target/release/static-dictation"
 
-CAFFEINATE_BIN = os.path.join(HOME, ".local", "bin", "caffeinate")
-LID_DROPIN = "/etc/elogind/logind.conf.d/90-lid-ignore.conf"
-LID_DROPIN_DISABLED = LID_DROPIN + ".disabled"
+CAFFEINE_STATUS_FILE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000"),
+    "dynamite-caffeine8.status",
+)
 
 # ---------------------------------------------------------------- config
 # key -> (kind, default, min, max, step)
@@ -70,13 +72,19 @@ KEYS = {
     "hover_open": ("bool", 1, None, None, None),
     "scroll_cycle": ("bool", 1, None, None, None),
     "clock_24h": ("bool", 1, None, None, None),
+    "menu_dwell_sec": ("int", 12, 0, 120, 1),
+    "motion_energy": ("int", 50, 0, 100, 5),
+    "lock_dim": ("int", 52, 0, 88, 1),
+    "lock_clock_size": ("int", 196, 112, 280, 4),
+    "lock_show_date": ("bool", 1, None, None, None),
+    "lock_show_hint": ("bool", 1, None, None, None),
 }
 KEY_ORDER = list(KEYS)
 # String keys the island understands (empty value = "use the island's own default").
 STR_DEFAULTS = {"hover_state": "controlcenter", "theme": "", "wallpaper": ""}
 HOVER_STATES = [
     ("controlcenter", "Control center"), ("launcher", "Launcher"),
-    ("music", "Music"), ("calendar", "Calendar"), ("displays", "Displays"),
+    ("music", "Music"), ("calendar", "Calendar"),
     ("wallpaper", "Wallpapers"), ("themes", "Themes"), ("power", "Power"),
     ("clipboard", "Clipboard"), ("notifications", "Notifications"),
     ("dictation", "Dictation"), ("collapsed", "Nothing (stay closed)"),
@@ -100,7 +108,7 @@ def load_config():
                 if key in KEYS:
                     kind = KEYS[key][0]
                     try:
-                        values[key] = int(raw) if kind == "int" else (raw == "1")
+                        values[key] = int(raw) if kind == "int" else (raw in ("1", "true"))
                     except ValueError:
                         pass
                 elif key in STR_DEFAULTS:
@@ -124,9 +132,20 @@ def save_config(values, unknown):
             lines.append(f"{key}={values[key]}")
     for key, raw in unknown.items():
         lines.append(f"{key}={raw}")
-    with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines) + "\n")
-
+    # Atomic replacement keeps the live daemon from ever observing a
+    # half-written config. Unknown keys are preserved verbatim by callers.
+    tmp = f"{CONFIG_PATH}.tmp-{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, CONFIG_PATH)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
 
 def poke_reload():
     """Ask the running island to reload its config. Silent if not running."""
@@ -140,48 +159,53 @@ def island_running():
     return os.path.exists(ISLAND_SOCK)
 
 
-# ---------------------------------------------------------------- caffeinate
-def caffeinate_active():
+# ------------------------------------------------------- caffeine8 session
+def caffeine8_status():
+    """Read the daemon's actual session-only lid inhibitor state."""
+    if not island_running():
+        return "off"
     try:
-        out = subprocess.run(["elogind-inhibit", "--list"],
-                             capture_output=True, text=True, timeout=5,
-                             check=False).stdout
-    except Exception:
-        return False
-    return "handle-lid-switch" in out
+        with open(CAFFEINE_STATUS_FILE, encoding="utf-8") as fh:
+            value = fh.read().strip()
+        return value if value in ("off", "starting", "on", "unavailable") else "off"
+    except OSError:
+        return "off"
 
 
-def _wait_caffeinate_state(want, tries=10):
-    for _ in range(tries):
-        if caffeinate_active() == want:
-            return True
-        time.sleep(0.3)
-    return caffeinate_active() == want
+def caffeine8_active():
+    return caffeine8_status() == "on"
+
+
+def set_caffeine8(on):
+    """Request an idempotent change from the running daemon (never sudo).
+
+    The daemon owns a session-scoped elogind + compositor idle inhibitor.
+    Turning it off simply drops that lease, restoring the exact prior lid
+    and sleep policy without touching any system configuration.
+    """
+    if not island_running():
+        return "off"
+    word = "caffeine8-on" if on else "caffeine8-off"
+    try:
+        subprocess.run([ISLAND_BIN, word], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return caffeine8_status()
+    wanted = "on" if on else "off"
+    for _ in range(20):
+        current = caffeine8_status()
+        if current == wanted or current == "unavailable":
+            return current
+        time.sleep(0.1)
+    return caffeine8_status()
+
+
+def caffeinate_active():
+    return caffeine8_active()
 
 
 def set_caffeinate(on):
-    try:
-        if on:
-            if not os.path.exists(LID_DROPIN) and os.path.exists(LID_DROPIN_DISABLED):
-                subprocess.run(["sudo", "-n", "mv", LID_DROPIN_DISABLED, LID_DROPIN],
-                               capture_output=True, timeout=10, check=False)
-            if not caffeinate_active():
-                subprocess.Popen([CAFFEINATE_BIN],
-                                 stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-                _wait_caffeinate_state(True)
-        else:
-            subprocess.run([CAFFEINATE_BIN, "stop"],
-                           capture_output=True, timeout=15, check=False)
-            _wait_caffeinate_state(False)
-            if os.path.exists(LID_DROPIN):
-                subprocess.run(["sudo", "-n", "mv", LID_DROPIN, LID_DROPIN_DISABLED],
-                               capture_output=True, timeout=10, check=False)
-    except Exception:
-        pass
-    return caffeinate_active()
+    return set_caffeine8(on) == "on"
 
 
 # ---------------------------------------------------------------- dictation
@@ -402,64 +426,69 @@ def save_shortcuts(rows):
 
 
 CSS = """
-window.dynamite { background: #000; color: #f2f2f2; font-family: Inter, sans-serif; font-size: 14px; }
-.dynamite .sidebar { background: #000; border-right: 1px solid #242424; padding: 16px 12px; }
+window.dynamite { background: #050506; color: #f4f4f5; font-family: Inter, sans-serif; font-size: 14px; }
+.dynamite .sidebar { background: #050506; border-right: 1px solid #1c1c20; padding: 20px 14px; }
 .dynamite .sidebar list, .dynamite .page, .dynamite .header-card, .dynamite .card,
-.dynamite scrolledwindow, .dynamite stack { background: #000; background-image: none; border: 0; box-shadow: none; }
-.dynamite .sidebar row { min-height: 36px; margin-bottom: 3px; padding: 0 10px; border-radius: 18px; color: #b3b3b3; background: transparent; }
-.dynamite .sidebar row:hover { background: #101010; }
-.dynamite .sidebar row:selected { background: #242424; color: #fff; }
-.dynamite .sidebar row label { color: inherit; }
+.dynamite scrolledwindow, .dynamite stack { background: #050506; background-image: none; border: 0; box-shadow: none; }
+.dynamite .sidebar row { min-height: 40px; margin-bottom: 4px; padding: 0 12px; border-radius: 20px; color: #a8a8ad; background: transparent; }
+.dynamite .sidebar row:hover { background: #111114; color: #f4f4f5; }
+.dynamite .sidebar row:selected { background: #24242a; color: #fff; }
+.dynamite .sidebar row label { color: inherit; font-weight: 550; }
 .dynamite .icon-glyph { color: inherit; min-width: 22px; }
 .dynamite .search, .dynamite entry, .dynamite passwordentry, .dynamite button.plain,
 .dynamite button.solid, .dynamite button.danger, .dynamite dropdown > button {
-  background-image: none; background-color: #080808; color: #ededed; border: 1px solid #505050;
-  border-radius: 17px; min-height: 32px; padding: 0 12px; box-shadow: none; text-shadow: none;
+  background-image: none; background-color: #111114; color: #f0f0f2; border: 1px solid #34343b;
+  border-radius: 18px; min-height: 34px; padding: 0 14px; box-shadow: none; text-shadow: none;
 }
-.dynamite .search { padding: 0 8px; margin-bottom: 16px; }
-.dynamite .brand { padding: 4px 10px 20px; font-size: 17px; font-weight: 700; }
-.dynamite .clock-pill { border: 1px solid #505050; border-radius: 48px; font-weight: 700; }
-.dynamite .setting-row { min-height: 44px; padding: 4px 0; border-top: 1px solid #202020; }
-.dynamite headerbar { background: black; color: white; box-shadow: none; }
+.dynamite .search { padding: 0 10px; margin-bottom: 18px; }
+.dynamite .brand { padding: 4px 10px 20px; font-size: 19px; font-weight: 760; letter-spacing: -0.4px; }
+.dynamite .clock-pill { border: 1px solid #3b3b43; background: #000; border-radius: 48px; font-weight: 700; padding: 0 12px; }
+.dynamite .setting-row { min-height: 50px; padding: 9px 0; border: 0; }
+.dynamite headerbar { background: #050506; color: white; box-shadow: none; }
 .dynamite button.link label { color: #ddd; }
-.dynamite combobox button { background: black; border: 1px solid #444; border-radius: 17px; color: white; }
-.dynamite button.plain:hover, .dynamite dropdown > button:hover { background: #191919; border-color: #777; }
-.dynamite button.solid { background: #eee; border-color: #eee; color: #080808; font-weight: 700; }
+.dynamite combobox button { background: #111114; border: 1px solid #34343b; border-radius: 17px; color: white; }
+.dynamite button.plain:hover, .dynamite dropdown > button:hover { background: #1c1c21; border-color: #55555e; }
+.dynamite button.solid { background: #f4f4f5; border-color: #f4f4f5; color: #09090b; font-weight: 750; }
 .dynamite button.solid:hover { background: #fff; }
-.dynamite button.solid:disabled { background: #202020; border-color: #303030; color: #888; }
-.dynamite button.danger, .dynamite .status-error { color: #ffabab; }
-.dynamite button.danger:hover { border-color: #ffabab; }
-.dynamite .page { padding: 0 24px 18px; }
-.dynamite .header-card { padding: 20px 24px 12px; }
-.dynamite .header-title { font-size: 24px; font-weight: 700; color: #f2f2f2; }
-.dynamite .header-sub, .dynamite .hint { color: #a5a5a5; font-size: 13px; }
-.dynamite .card { padding: 0; margin-top: 8px; }
-.dynamite .card-title { font-size: 15px; font-weight: 700; color: #ededed; }
-.dynamite .row-label { color: #ededed; }
-.dynamite .row-value { color: #bdbdbd; }
+.dynamite button.solid:disabled { background: #18181c; border-color: #28282e; color: #77777f; }
+.dynamite button.danger, .dynamite .status-error { color: #ffaaaa; }
+.dynamite button.danger:hover { border-color: #ffaaaa; }
+.dynamite .page { padding: 0 28px 24px; }
+.dynamite .header-card { padding: 26px 28px 10px; }
+.dynamite .header-title { font-size: 27px; font-weight: 780; color: #f6f6f7; letter-spacing: -0.5px; }
+.dynamite .header-sub, .dynamite .hint { color: #9c9ca5; font-size: 13px; }
+.dynamite .card { padding: 18px 20px; margin-top: 12px; background: #0c0c0f; border: 1px solid #222228; border-radius: 18px; }
+.dynamite .card-title { font-size: 15px; font-weight: 720; color: #f0f0f2; }
+.dynamite .row-label { color: #f0f0f2; font-weight: 540; }
+.dynamite .row-value { color: #b8b8c0; }
 .dynamite .dot { min-width: 7px; min-height: 7px; border-radius: 8px; font-size: 0; }
-.dynamite .dot.ok { background: #85d7a0; }
-.dynamite .dot.bad { background: #ff9696; }
-.dynamite .keycap { font-family: monospace; font-size: 12px; padding: 2px 5px; border: 1px solid #494949; border-radius: 5px; color: #eee; }
-.dynamite scale { margin: 2px 0 6px; }
-.dynamite scale trough { min-height: 4px; background: #454545; border-radius: 4px; }
-.dynamite scale highlight { background: #ddd; border-radius: 4px; }
-.dynamite scale slider { background: #fff; border: 0; min-width: 14px; min-height: 14px; margin: -4px; }
-.dynamite switch { background: #414141; border: 0; border-radius: 999px; }
-.dynamite switch:checked { background: #ddd; }
-.dynamite switch:checked slider { background: #171717; }
-.dynamite .status-flash { color: #ddd; }
-.dynamite .action-footer { background: #000; border-top: 1px solid #282828; padding: 10px 24px; }
+.dynamite .dot.ok { background: #80d6a0; }
+.dynamite .dot.bad { background: #ff9292; }
+.dynamite .keycap { font-family: monospace; font-size: 12px; padding: 3px 7px; border: 1px solid #3b3b43; border-radius: 7px; color: #eee; }
+.dynamite scale { margin: 4px 0 8px; }
+.dynamite scale trough { min-height: 5px; background: #303037; border-radius: 5px; }
+.dynamite scale highlight { background: #ededf0; border-radius: 5px; }
+.dynamite scale slider { background: #fff; border: 0; min-width: 15px; min-height: 15px; margin: -5px; }
+.dynamite switch { background: #38383f; border: 0; border-radius: 999px; }
+.dynamite switch:checked { background: #ededf0; }
+.dynamite switch:checked slider { background: #131316; }
+.dynamite .status-flash { color: #f1f1f3; }
+.dynamite .action-footer { background: #08080a; border-top: 1px solid #1e1e23; padding: 12px 24px; }
+.dynamite .lock-preview { background: #08080a; border: 1px solid #303038; border-radius: 22px; padding: 34px 18px 24px; min-height: 220px; }
+.dynamite .lock-preview-clock { color: #fff; font-weight: 700; letter-spacing: -1px; }
+.dynamite .lock-preview-date { color: #dedee3; }
+.dynamite .lock-preview-field { background: #17171bd8; border: 1px solid #484852; border-radius: 22px; padding: 11px 22px; color: #f0f0f2; margin-top: 24px; }
+.dynamite .pill-badge { background: #17171c; color: #c9c9d0; border-radius: 12px; padding: 4px 10px; font-size: 12px; }
 .dynamite button:focus-visible, .dynamite row:focus-visible, .dynamite entry:focus-within,
-.dynamite .search:focus-within { outline: 2px solid #ddd; outline-offset: -2px; }
+.dynamite .search:focus-within { outline: 2px solid #f0f0f2; outline-offset: -2px; }
 """
 
 
 class SettingsWindow(Gtk.ApplicationWindow):
-    def __init__(self, app):
+    def __init__(self, app, initial_page="home"):
         super().__init__(application=app, title="Dynamite Settings")
         self.add_css_class("dynamite")
-        self.set_default_size(840, 620)
+        self.set_default_size(980, 700)
         self.values, self.unknown = load_config()
         self.saved_values = self.values.copy()
         self._building = True
@@ -481,7 +510,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         # ---- sidebar ----
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         side.add_css_class("sidebar")
-        side.set_size_request(176, -1)
+        side.set_size_request(198, -1)
         root.append(side)
         brand = Gtk.Label(label="Dynamite", xalign=0)
         brand.add_css_class("brand")
@@ -502,11 +531,16 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.stack.set_vhomogeneous(False)
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(120)
-        root.append(self.stack)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        right.append(self.stack)
+        root.append(right)
 
         pages = [
-            ("home", "view-grid-symbolic", "Overview", "Check services and open island panels."),
-            ("island", "preferences-desktop-display-symbolic", "Island", "Adjust size, motion and clock format."),
+            ("home", "view-grid-symbolic", "Overview", "Services, quick actions and live status."),
+            ("island", "preferences-desktop-display-symbolic", "Island", "Size, spacing, clock, theme and wallpaper."),
+            ("motion", "preferences-system-time-symbolic", "Motion & interaction", "Spring speed, bounce, hover and menu dwell."),
+            ("lock", "dialog-password-symbolic", "Lock screen", "Clock, dimming, unlock hint and safe preview."),
+            ("power", "battery-good-symbolic", "Power & caffeine8", "Keep running with the lid closed, for this session only."),
             ("dictation", "audio-input-microphone-symbolic", "Dictation", "Voice typing with Gemini Transcribe 1."),
             ("keys", "input-keyboard-symbolic", "Keyboard", "Manage shortcuts for your island."),
             ("about", "help-about-symbolic", "About", "Version and configuration files."),
@@ -514,11 +548,15 @@ class SettingsWindow(Gtk.ApplicationWindow):
         builders = {
             "home": self._build_home, "dictation": self._build_dictation,
             "keys": self._build_keys, "island": self._build_island,
-            "about": self._build_about,
+            "motion": self._build_motion, "lock": self._build_lock,
+            "power": self._build_power, "about": self._build_about,
         }
         self.pending_pages = {}
         keywords = {"home": "status displays scaler music health notifications",
-                    "island": "width height animation hover padding wallpaper theme lid",
+                    "island": "width height padding clock wallpaper theme",
+                    "motion": "animation speed bounce spring hover wheel dwell timeout",
+                    "lock": "lock screen password face howdy dim clock date preview",
+                    "power": "lid sleep caffeine caffeine8 battery keep awake",
                     "dictation": "api key microphone speech", "keys": "bindings hotkeys"}
         for name, glyph, title, subtitle in pages:
             self.pending_pages[name] = (title, subtitle, builders[name])
@@ -526,8 +564,58 @@ class SettingsWindow(Gtk.ApplicationWindow):
             row.page_name = name
             row.search_text = " ".join((title, subtitle, keywords.get(name, ""))).lower()
             self.sidebar.append(row)
-        self.sidebar.select_row(self.sidebar.get_row_at_index(0))
+        selected = self.sidebar.get_row_at_index(0)
+        row = selected
+        while row is not None:
+            if getattr(row, "page_name", "") == initial_page:
+                selected = row
+                break
+            row = row.get_next_sibling()
+        self.sidebar.select_row(selected)
+        right.append(self._build_footer())
         self._building = False
+        self._refresh_timer = GLib.timeout_add_seconds(1, self._refresh_active_page)
+        self.connect("close-request", self._stop_refresh)
+
+    def _stop_refresh(self, *_):
+        if self._refresh_timer:
+            GLib.source_remove(self._refresh_timer)
+            self._refresh_timer = None
+        return False
+
+    def _refresh_active_page(self):
+        page = self.stack.get_visible_child_name()
+        if page == "power" and not getattr(self, "_caffeine8_pending", False):
+            self._sync_caffeine8_ui(caffeine8_status())
+        elif page in ("island", "lock"):
+            minute = int(time.time() // 60)
+            if minute != getattr(self, "_preview_minute", None):
+                self._preview_minute = minute
+                self._refresh_clock_preview()
+                self._refresh_lock_preview()
+        return GLib.SOURCE_CONTINUE
+
+    def _build_footer(self):
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer.add_css_class("action-footer")
+        self._island_status = self._status_label()
+        self._island_status.set_hexpand(True)
+        footer.append(self._island_status)
+        revert_b = Gtk.Button(label="Revert")
+        revert_b.add_css_class("plain")
+        revert_b.connect("clicked", self._revert_island)
+        reset_b = Gtk.Button(label="Reset defaults")
+        reset_b.add_css_class("plain")
+        reset_b.connect("clicked", self._reset_island)
+        apply_b = Gtk.Button(label="Apply")
+        apply_b.add_css_class("solid")
+        apply_b.connect("clicked", self._apply_island)
+        apply_b.set_sensitive(False)
+        self.apply_button = apply_b
+        footer.append(revert_b)
+        footer.append(reset_b)
+        footer.append(apply_b)
+        return footer
 
     def _make_page(self, name, title, subtitle):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -612,6 +700,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._status_rows = {}
         for key, label in (("island", "Dynamite Island"),
                            ("wm", "MangoWM"),
+                           ("caffeine8", "caffeine8"),
                            ("dictation", "Voice dictation")):
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             dot = self._dot(True)
@@ -637,9 +726,13 @@ class SettingsWindow(Gtk.ApplicationWindow):
         wm = subprocess.run(["pgrep", "-x", "mango"],
                             capture_output=True).returncode == 0
         dicting = dictation_running()
+        caffeine = caffeine8_status()
         states = {
             "island": (island, "Running" if island else "Stopped"),
             "wm": (wm, "Running" if wm else "Not running"),
+            "caffeine8": (caffeine == "on", "On · lid stays awake" if caffeine == "on"
+                          else "Off · normal sleep" if caffeine == "off"
+                          else caffeine.capitalize()),
             "dictation": (dicting, "Ready  ·  Super + D" if dicting else "Stopped"),
         }
         for key, (dot, txt) in self._status_rows.items():
@@ -656,7 +749,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
                   ("music", "Music"), ("themes", "Themes"),
                   ("wallpaper", "Wallpapers"), ("controlcenter", "Control center"),
                   ("calendar", "Calendar"), ("power", "Power"),
-                  ("notifications", "Notifications"), ("displays", "Displays")]
+                  ("notifications", "Notifications"), ("displays", "Displays"),
+                  ("lock-preview", "Lock preview")]
         for i, (word, label) in enumerate(panels):
             b = Gtk.Button(label=label)
             b.add_css_class("plain")
@@ -668,26 +762,28 @@ class SettingsWindow(Gtk.ApplicationWindow):
         return card
 
     def _show_panel(self, word, label):
-        if word in ("displays", "notifications"):
-            command = ([os.path.join(HOME, ".local", "bin", "scaler")] if word == "displays"
-                       else ["swaync-client", "--open-panel"])
+        if word == "lock-preview":
+            self._preview_lock()
+            return
+        if word == "displays":
+            command = [os.path.join(HOME, ".local", "bin", "scaler")]
             try:
                 subprocess.Popen(command, start_new_session=True)
             except OSError:
-                self.flash(self._home_status, f"Could not open {label}.", ok=False)
+                self.flash(self._island_status, f"Could not open {label}.", ok=False)
             return
         if not island_running():
-            self.flash(self._home_status,
+            self.flash(self._island_status,
                        "The island is not running, so there is nowhere to open it.",
                        ok=False)
             return
         try:
             subprocess.run([ISLAND_BIN, word],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=3, check=False)
-            self.flash(self._home_status, f"{label} panel opened on the island.")
+                           timeout=3, check=True)
+            self.flash(self._island_status, f"{label} panel opened on the island.")
         except Exception:
-            self.flash(self._home_status, f"Could not open {label}.", ok=False)
+            self.flash(self._island_status, f"Could not open {label}.", ok=False)
 
     def _deps_card(self):
         card = self._card("Dependency check")
@@ -971,23 +1067,101 @@ class SettingsWindow(Gtk.ApplicationWindow):
         page.append(self._island_clock_preview)
         page.append(self._island_controls_card())
         page.append(self._island_theme_card())
-        page.append(self._caffeinate_row())
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        reset_b = Gtk.Button(label="Reset to defaults")
-        reset_b.add_css_class("plain")
-        reset_b.connect("clicked", self._reset_island)
-        apply_b = Gtk.Button(label="Apply")
-        apply_b.add_css_class("solid")
-        apply_b.connect("clicked", self._apply_island)
-        self._island_status = self._status_label()
-        self._island_status.set_hexpand(True)
-        footer.add_css_class("action-footer")
-        self.apply_button = apply_b
-        apply_b.set_sensitive(False)
-        footer.append(self._island_status)
-        footer.append(reset_b)
-        footer.append(apply_b)
-        self.stack.get_child_by_name("island").append(footer)
+
+    def _build_motion(self, page):
+        card = self._card("Motion and bounce")
+        controls = [
+            ("slider", "anim_ms", "Animation time",
+             "Base opening time in milliseconds. 160 is calibrated; 0 is instant."),
+            ("slider", "motion_energy", "Spring energy",
+             "Lower is calm and damped, higher is bouncier and more liquid."),
+            ("slider", "menu_dwell_sec", "Auto-close after a click",
+             "Seconds before an idle menu closes. 0 disables automatic closing."),
+            ("switch", "hover_open", "Open panels on hover",
+             "Touching the island opens the selected panel without a click."),
+            ("switch", "scroll_cycle", "Mouse wheel cycles panels",
+             "Scroll over the island to move through every menu."),
+        ]
+        for ctrl in controls:
+            card.append(self._make_control(ctrl))
+        card.append(self._combo_control("Panel opened on hover",
+                                        [("", "Default (control center)")]
+                                        + list(HOVER_STATES),
+                                        "hover_state"))
+        note = Gtk.Label(
+            label="Changes are retargeted live, even while a panel is still moving. "
+                  "Menu switches cancel the previous auto-close timer.",
+            xalign=0, wrap=True)
+        note.add_css_class("hint")
+        card.append(note)
+        page.append(card)
+
+    def _build_lock(self, page):
+        preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        preview.add_css_class("lock-preview")
+        self._preview_style = Gtk.CssProvider()
+        preview.get_style_context().add_provider(
+            self._preview_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self._lock_preview_clock = Gtk.Label(halign=Gtk.Align.CENTER)
+        self._lock_preview_clock.add_css_class("lock-preview-clock")
+        preview.append(self._lock_preview_clock)
+        self._lock_preview_date = Gtk.Label(halign=Gtk.Align.CENTER)
+        self._lock_preview_date.add_css_class("lock-preview-date")
+        preview.append(self._lock_preview_date)
+        self._lock_preview_field = Gtk.Label(label="Unlock Surface",
+                                             halign=Gtk.Align.CENTER)
+        self._lock_preview_field.add_css_class("lock-preview-field")
+        preview.append(self._lock_preview_field)
+        page.append(preview)
+
+        card = self._card("Lock appearance")
+        for ctrl in [
+            ("slider", "lock_dim", "Wallpaper dimming",
+             "Darkens the wallpaper behind the native lock text."),
+            ("slider", "lock_clock_size", "Clock size",
+             "Native Hyprlock text size. Crisp at every display scale."),
+            ("switch", "lock_show_date", "Show date",
+             "Adds a live date line beneath the clock."),
+            ("switch", "lock_show_hint", "Show unlock hint",
+             "Shows a subtle prompt inside the password field."),
+        ]:
+            card.append(self._make_control(ctrl))
+        page.append(card)
+
+        actions = self._card("Try it safely")
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        preview_b = Gtk.Button(label="Preview for 6 seconds")
+        preview_b.add_css_class("plain")
+        preview_b.connect("clicked", self._preview_lock)
+        lock_b = Gtk.Button(label="Lock now")
+        lock_b.add_css_class("solid")
+        lock_b.connect("clicked", self._lock_now)
+        row.append(preview_b)
+        row.append(lock_b)
+        actions.append(row)
+        note = Gtk.Label(
+            label="Both actions save your settings. Preview leaves your desktop unlocked. "
+                  "Lock now requires your face or password to return.",
+            xalign=0, wrap=True)
+        note.add_css_class("hint")
+        actions.append(note)
+        page.append(actions)
+
+    def _build_power(self, page):
+        page.append(self._caffeine8_row())
+        note = self._card("What changes")
+        for text in (
+            "On: caffeine8 keeps the display and computer awake when the lid closes. "
+            "The lease belongs only to this running island process.",
+            "Off: releasing the lease restores your existing lid, sleep and fast-wake "
+            "setup. No system policy file, drop-in or idle timer is edited.",
+            "This is session-scoped on purpose. Logging out or stopping the island "
+            "always releases it, so a crash cannot leave the lid override behind.",
+        ):
+            lab = Gtk.Label(label=text, xalign=0, wrap=True)
+            lab.add_css_class("hint")
+            note.append(lab)
+        page.append(note)
 
     def _island_controls_card(self):
         card = self._card("Size and behaviour")
@@ -1001,23 +1175,11 @@ class SettingsWindow(Gtk.ApplicationWindow):
              "Taller or shorter open panels"),
             ("slider", "inner_padding", "Inner padding",
              "Breathing room inside the panels"),
-            ("slider", "anim_ms", "Animation speed",
-             "How fast panels open (0 = instant)"),
-            ("switch", "hover_open", "Open panels on hover",
-             "Just touching the pill opens the panel — no click needed"),
-            ("switch", "scroll_cycle", "Mouse wheel cycles panels",
-             "Scroll over the island to step through its panels"),
             ("switch", "clock_24h", "24-hour clock",
-             "Off shows 12-hour time with AM/PM"),
-            ("switch", "notch_mode", "Notch mode",
-             "Square-notch look (no visual change yet)"),
+             "Also controls the clock and date format on the lock screen."),
         ]
         for ctrl in controls:
             card.append(self._make_control(ctrl))
-        card.append(self._combo_control("Panel opened on hover",
-                                        [("", "Default (control center)")]
-                                        + list(HOVER_STATES),
-                                        "hover_state"))
         self._refresh_clock_preview()
         return card
 
@@ -1034,8 +1196,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
         card = self._card("Look — theme and wallpaper")
         card.append(self._combo_control("Island theme", self._theme_options(),
                                         "theme"))
-        card.append(self._combo_control("Wallpaper", self._wallpaper_options(),
-                                        "wallpaper"))
+        wallpaper = Gtk.Button(label="Browse wallpapers on the island")
+        wallpaper.add_css_class("plain")
+        wallpaper.connect("clicked", lambda _btn: self._show_panel("wallpaper", "Wallpaper"))
+        card.append(wallpaper)
         hint = Gtk.Label(label="Applied when you press Apply — the island reloads "
                                "and re-skins itself.", xalign=0, wrap=True)
         hint.add_css_class("hint")
@@ -1043,25 +1207,14 @@ class SettingsWindow(Gtk.ApplicationWindow):
         return card
 
     def _theme_options(self):
-        opts = [("", "Default")]
+        opts = [("", "Default"), ("auto", "Automatic from wallpaper"),
+                ("obsidian", "Solid black")]
         try:
             with open(LIB_THEMES, encoding="utf-8") as fh:
-                opts += [(n, n) for n in json.load(fh)["themes"]]
+                opts += [(n, n) for n in json.load(fh)["themes"] if n not in ("auto", "obsidian")]
         except Exception:
             pass
         cur = self.values.get("theme", "")
-        if cur and not any(n == cur for n, _ in opts):
-            opts.append((cur, f"{cur} (current)"))
-        return opts
-
-    def _wallpaper_options(self):
-        opts = [("", "Default")]
-        try:
-            opts += [(f, os.path.splitext(f)[0])
-                     for f in sorted(os.listdir(LIB_IMAGES))]
-        except FileNotFoundError:
-            pass
-        cur = self.values.get("wallpaper", "")
         if cur and not any(n == cur for n, _ in opts):
             opts.append((cur, f"{cur} (current)"))
         return opts
@@ -1076,7 +1229,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         current = self.values.get(key, "")
         active = 0
         for i, (value, text) in enumerate(options):
-            combo.append_text(text)
+            combo.append(value, text)
             if value == current:
                 active = i
         combo.set_active(active)
@@ -1089,9 +1242,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         return box
 
     def _on_combo(self, combo, key):
-        active = combo.get_active()
-        model = combo.get_model()
-        self.values[key] = model[active]["id"] if 0 <= active < model.n_rows() else ""
+        self.values[key] = combo.get_active_id() or ""
         self._mark_island_dirty(True)
 
     def _make_control(self, ctrl):
@@ -1126,10 +1277,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
             sw.connect("notify::active", self._on_switch, key)
             top.append(sw)
             self._island_switches.append((key, sw))
-            if hint:
-                h = Gtk.Label(label=hint, xalign=0, wrap=True)
-                h.add_css_class("hint")
-                box.append(h)
+        if hint:
+            h = Gtk.Label(label=hint, xalign=0, wrap=True)
+            h.add_css_class("hint")
+            box.append(h)
         return box
 
     def _on_slider(self, scale, key, val_label):
@@ -1138,12 +1289,17 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.values[key] = v
         if key in ("bar_height", "collapsed_width"):
             self._refresh_clock_preview()
+        if key.startswith("lock_"):
+            self._refresh_lock_preview()
         self._mark_island_dirty(True)
 
     def _on_switch(self, switch, _pspec, key):
         self.values[key] = bool(switch.get_active())
         if key == "clock_24h":
             self._refresh_clock_preview()
+            self._refresh_lock_preview()
+        elif key.startswith("lock_"):
+            self._refresh_lock_preview()
         self._mark_island_dirty(True)
 
     def _mark_island_dirty(self, dirty):
@@ -1152,50 +1308,126 @@ class SettingsWindow(Gtk.ApplicationWindow):
         if hasattr(self, "apply_button"):
             self.apply_button.set_sensitive(self.values != self.saved_values)
 
-    def _caffeinate_row(self):
-        card = self._card("Laptop lid")
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        lab = Gtk.Label(label="Keep running when the lid closes", xalign=0)
+    def _caffeine8_row(self):
+        card = self._card("Session lid control")
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        label_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        label_box.set_hexpand(True)
+        lab = Gtk.Label(label="caffeine8", xalign=0)
         lab.add_css_class("row-label")
-        lab.set_hexpand(True)
-        top.append(lab)
+        label_box.append(lab)
+        desc = Gtk.Label(label="Keep the Surface and display awake with the lid closed", xalign=0)
+        desc.add_css_class("hint")
+        label_box.append(desc)
+        top.append(label_box)
         sw = Gtk.Switch()
-        sw.set_active(caffeinate_active())
         sw.set_valign(Gtk.Align.CENTER)
         top.append(sw)
         card.append(top)
-        self._caffeinate_status = Gtk.Label(xalign=0)
-        self._caffeinate_status.add_css_class("hint")
-        card.append(self._caffeinate_status)
-        self._caffeinate_switch = sw
-        self._caffeinate_syncing = False
-        sw.connect("notify::active", self._on_caffeinate)
-        self._sync_caffeinate_ui(caffeinate_active())
+        self._caffeine8_status = Gtk.Label(xalign=0, wrap=True)
+        self._caffeine8_status.add_css_class("hint")
+        card.append(self._caffeine8_status)
+        self._caffeine8_switch = sw
+        self._caffeine8_syncing = False
+        sw.connect("notify::active", self._on_caffeine8)
+        self._sync_caffeine8_ui(caffeine8_status())
         return card
 
-    def _sync_caffeinate_ui(self, active):
-        self._caffeinate_syncing = True
-        self._caffeinate_switch.set_active(active)
-        self._caffeinate_syncing = False
-        self._caffeinate_status.set_label(
-            "Lid close is ignored — the machine keeps running"
-            if active else "Lid close suspends the machine (default)")
+    def _sync_caffeine8_ui(self, status):
+        self._caffeine8_syncing = True
+        self._caffeine8_switch.set_active(status == "on")
+        self._caffeine8_switch.set_sensitive(island_running() and status != "starting")
+        self._caffeine8_syncing = False
+        messages = {
+            "on": "On — closing the lid keeps the Surface and display running.",
+            "off": "Off — closing the lid follows your optimized sleep and wake setup.",
+            "starting": "Starting the session-only lid inhibitor…",
+            "unavailable": "Unavailable — the desktop denied the request. Try again from your local session.",
+        }
+        self._caffeine8_status.set_label(messages.get(status, messages["off"]) if island_running()
+                                        else "Start Dynamite Island to use caffeine8.")
 
-    def _on_caffeinate(self, switch, _pspec):
-        if self._caffeinate_syncing:
+    def _on_caffeine8(self, switch, _pspec):
+        if self._caffeine8_syncing:
             return
-        real = set_caffeinate(bool(switch.get_active()))
-        self._sync_caffeinate_ui(real)
+        self._caffeine8_pending = True
+        desired = bool(switch.get_active())
+        switch.set_sensitive(False)
+        self._caffeine8_status.set_label("Applying caffeine8…")
+        def worker():
+            result = set_caffeine8(desired)
+            GLib.idle_add(self._caffeine8_done, result)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _caffeine8_done(self, status):
+        self._caffeine8_pending = False
+        self._sync_caffeine8_ui(status)
+        return GLib.SOURCE_REMOVE
+
+    def _refresh_lock_preview(self):
+        clock = getattr(self, "_lock_preview_clock", None)
+        if clock is None:
+            return
+        now = GLib.DateTime.new_now_local()
+        fmt = "%H:%M" if self.values.get("clock_24h", 1) else "%I:%M %p"
+        clock.set_label(now.format(fmt))
+        size = int(self.values.get("lock_clock_size", 196))
+        pt = max(25, min(58, round(size * 0.22)))
+        self._lock_preview_clock.set_markup(
+            f'<span size="{pt * 1024}" weight="700">{now.format(fmt)}</span>')
+        if self.values.get("lock_show_date", 1):
+            self._lock_preview_date.set_label(now.format("%A, %B %-d"))
+            self._lock_preview_date.set_visible(True)
+        else:
+            self._lock_preview_date.set_visible(False)
+        hint = self.values.get("lock_show_hint", 1)
+        self._lock_preview_field.set_label("Unlock Surface" if hint else " ")
+        self._lock_preview_field.set_size_request(180, -1)
+        dim = int(self.values.get("lock_dim", 52))
+        shade = max(8, min(96, round(80 * (1 - dim / 100))))
+        self._preview_style.load_from_data(
+            f".lock-preview {{ background-color: rgb({shade},{shade},{shade + 3}); }}".encode())
+        self._lock_preview_clock.set_tooltip_text(f"Wallpaper dimming: {dim}%")
+
+    def _save_before_lock_action(self):
+        save_config(self.values, self.unknown)
+        poke_reload()
+        self.saved_values = self.values.copy()
+        self._mark_island_dirty(False)
+
+    def _preview_lock(self, _btn=None):
+        if not island_running():
+            self.flash(self._island_status,
+                       "Start Dynamite Island before previewing the lock screen.", ok=False)
+            return
+        try:
+            self._save_before_lock_action()
+            subprocess.run([ISLAND_BIN, "lock-preview"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=3, check=True)
+        except (OSError, subprocess.SubprocessError):
+            self.flash(self._island_status, "Could not open the preview.", ok=False)
+            return
+        self.flash(self._island_status, "The preview closes in 6 seconds.")
+
+    def _lock_now(self, _btn=None):
+        if not island_running():
+            self.flash(self._island_status,
+                       "Start Dynamite Island before locking the session.", ok=False)
+            return
+        try:
+            self._save_before_lock_action()
+            subprocess.Popen([ISLAND_BIN, "lockscreen"], start_new_session=True,
+                             stdin=subprocess.DEVNULL)
+            self.flash(self._island_status,
+                       "Lock requested. Unlock with Howdy or your login password.")
+        except (OSError, subprocess.SubprocessError):
+            self.flash(self._island_status, "Could not start the lock screen.", ok=False)
 
     def _apply_island(self, _btn):
         save_config(self.values, self.unknown)
-        theme = self.values.get("theme", "")
-        if theme:
-            subprocess.run([ISLAND_BIN, "--apply-theme", theme],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=5, check=False)
         poke_reload()
         self._mark_island_dirty(False)
+        self._refresh_lock_preview()
         self.flash(
             self._island_status,
             "Saved — the island reloaded with the new settings"
@@ -1209,6 +1441,12 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._mark_island_dirty(True)
         self.flash(self._island_status, "Defaults ready to apply.")
 
+    def _revert_island(self, _btn):
+        self.values, self.unknown = load_config()
+        self._sync_island_widgets()
+        self._mark_island_dirty(False)
+        self.flash(self._island_status, "Reverted to the saved configuration.")
+
     def _sync_island_widgets(self):
         for key, scale, val in self._island_sliders:
             scale.set_value(float(self.values[key]))
@@ -1216,12 +1454,9 @@ class SettingsWindow(Gtk.ApplicationWindow):
         for key, sw in self._island_switches:
             sw.set_active(bool(self.values[key]))
         for key, combo in self._island_combo_refs:
-            model = combo.get_model()
-            for i in range(model.n_rows()):
-                if model[i]["id"] == self.values.get(key, ""):
-                    combo.set_active(i)
-                    break
+            combo.set_active_id(self.values.get(key, ""))
         self._refresh_clock_preview()
+        self._refresh_lock_preview()
 
     # ---------- About ----------
     def _build_about(self, page):
@@ -1274,6 +1509,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self._refresh_status()
         elif row.page_name == "dictation":
             self._refresh_dictation_ui()
+        elif row.page_name == "lock":
+            self._refresh_lock_preview()
+        elif row.page_name == "power":
+            self._sync_caffeine8_ui(caffeine8_status())
 
     def _on_search(self, entry):
         text = entry.get_text().lower()
@@ -1289,9 +1528,15 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
 
 def main():
+    page = "home"
+    args = sys.argv[1:]
+    if "--page" in args:
+        index = args.index("--page")
+        if index + 1 < len(args):
+            page = args[index + 1]
     app = Gtk.Application(application_id="dev.dynamite.settings")
-    app.connect("activate", lambda a: SettingsWindow(a).present())
-    return app.run(sys.argv)
+    app.connect("activate", lambda a: SettingsWindow(a, page).present())
+    return app.run(sys.argv[:1])
 
 
 if __name__ == "__main__":

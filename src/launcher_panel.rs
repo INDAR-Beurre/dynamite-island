@@ -122,28 +122,30 @@ pub struct LauncherLayout {
 /// * `1 <= visible < ROW_COUNT` — visible rows tile `ROW_Y0..ROW_BLOCK_BOTTOM`
 ///   with no dead void above the footer.
 /// * `visible == 0` — zero rects so click hit-testing never matches.
+/// Dynamic panel height tailored tightly to `visible` results (0..=ROW_COUNT).
+/// 6 rows == exact `PANEL_H` (366); 3 rows == 240; 1 row == 156; 0 matches == 164.
+pub fn height_for_count(visible: usize) -> u32 {
+    let n = visible.min(ROW_COUNT);
+    if n == 0 {
+        164
+    } else {
+        (ROW_Y0 + (n as f32 - 1.0) * ROW_PITCH + ROW_H + 46.0).round() as u32
+    }
+}
+
 pub fn launcher_layout_for_count(visible: usize) -> LauncherLayout {
     let mut rows = [Rect::new(0.0, 0.0, 0.0, 0.0); ROW_COUNT];
     let mut slots = [Rect::new(0.0, 0.0, 0.0, 0.0); ROW_COUNT];
-    let (mut name_off, mut comment_off) = (NAME_TOP_OFF, COMMENT_TOP_OFF);
-    if visible >= ROW_COUNT {
-        for (i, (r, s)) in rows.iter_mut().zip(slots.iter_mut()).enumerate() {
-            let y = ROW_Y0 + i as f32 * ROW_PITCH;
-            *r = Rect::new(ROW_X, y, ROW_W, ROW_H);
-            *s = Rect::new(ICON_X, y + (ROW_H - ICON_SIZE) / 2.0, ICON_SIZE, ICON_SIZE);
-        }
-    } else if visible > 0 {
-        let row_h = ROW_BLOCK_H / visible as f32;
-        name_off = (row_h - TEXT_BLOCK_H) / 2.0;
-        comment_off = name_off + (COMMENT_TOP_OFF - NAME_TOP_OFF);
-        for i in 0..visible {
-            let y = ROW_Y0 + i as f32 * row_h;
-            rows[i] = Rect::new(ROW_X, y, ROW_W, row_h);
-            slots[i] = Rect::new(ICON_X, y + (row_h - ICON_SIZE) / 2.0, ICON_SIZE, ICON_SIZE);
-        }
+    let (name_off, comment_off) = (NAME_TOP_OFF, COMMENT_TOP_OFF);
+    let n = visible.min(ROW_COUNT);
+    for (i, (r, s)) in rows.iter_mut().zip(slots.iter_mut()).take(n).enumerate() {
+        let y = ROW_Y0 + i as f32 * ROW_PITCH;
+        *r = Rect::new(ROW_X, y, ROW_W, ROW_H);
+        *s = Rect::new(ICON_X, y + (ROW_H - ICON_SIZE) / 2.0, ICON_SIZE, ICON_SIZE);
     }
+    let dyn_h = height_for_count(n) as f32;
     LauncherLayout {
-        panel: Rect::new(0.0, 0.0, PANEL_W as f32, PANEL_H as f32),
+        panel: Rect::new(0.0, 0.0, PANEL_W as f32, dyn_h),
         search_line: Rect::new(PAD, SEARCH_Y, ROW_W, SEARCH_H),
         magnifier_centre: (MAGNIFIER_CX, MAGNIFIER_CY),
         rows,
@@ -571,14 +573,10 @@ fn draw_app_icon(
 ) {
     let _ = selected;
     if let Some(rgba) = crate::launcher_icons::icon_bytes_for(app.name) {
-        crate::launcher_icons::blit_icon(
-            canvas,
-            w,
-            h,
-            (cx * s - crate::launcher_icons::ICON_W as f32 / 2.0).round() as i32,
-            (cy * s - crate::launcher_icons::ICON_H as f32 / 2.0).round() as i32,
-            rgba,
-        );
+        let size = crate::launcher_icons::ICON_W as f32 * s;
+        crate::notifications::blit_rgba_rounded(canvas, w, h, rgba,
+            crate::launcher_icons::ICON_W as u32, crate::launcher_icons::ICON_H as u32,
+            cx * s - size * 0.5, cy * s - size * 0.5, size, size, 0.0, 1.0);
         return;
     }
     let rgb = if selected { ui::INK } else { ui::INK2 };
@@ -717,7 +715,7 @@ fn draw_section_header(
         &badge,
         (ROW_X + ROW_W) * s,
         SECTION_CY * s,
-        BADGE_H * s,
+        s,
         ui::SURF1_TOP,
         ui::SURF1_BOT,
         ui::INK2,
@@ -727,25 +725,11 @@ fn draw_section_header(
 }
 
 fn draw_empty_state(canvas: &mut [u8], w: u32, h: u32, font: &Font, s: f32) {
-    let cw = 260.0 * s;
-    let ch = 82.0 * s;
     let cx = (PANEL_W as f32 * 0.5) * s;
-    let cy = ((ROW_Y0 + ROW_BLOCK_BOTTOM) * 0.5) * s;
-    ui::glass_card(
-        canvas,
-        w,
-        h,
-        cx - cw * 0.5,
-        cy - ch * 0.5,
-        cw,
-        ch,
-        12.0 * s,
-        ui::SURF1_TOP,
-        ui::SURF1_BOT,
-        ui::INK,
-        0.10,
-    );
-    draw_magnifier(canvas, w, h, cx, cy - 17.0 * s, 0.95 * s, ui::INK3);
+    let body_top = (SEARCH_Y + SEARCH_H) * s;
+    let cy = (body_top + h as f32) * 0.5 - 2.0 * s;
+    let reg = ui::ui_regular();
+    draw_magnifier(canvas, w, h, cx, cy - 18.0 * s, 0.9 * s, ui::INK3);
     ui::text_mid_c(
         canvas,
         w,
@@ -753,17 +737,17 @@ fn draw_empty_state(canvas: &mut [u8], w: u32, h: u32, font: &Font, s: f32) {
         font,
         "No matching applications",
         cx,
-        cy + 5.0 * s,
+        cy + 4.0 * s,
         ui::Style::new(ui::T_SUB * s, ui::INK2),
     );
     ui::text_mid_c(
         canvas,
         w,
         h,
-        font,
+        reg,
         "Try a different search query",
         cx,
-        cy + 23.0 * s,
+        cy + 22.0 * s,
         ui::Style::new(ui::T_MICRO * s, ui::INK3),
     );
 }
@@ -805,16 +789,8 @@ fn keycap_width(font: &Font, label: &str, ch: f32) -> f32 {
 }
 
 fn draw_footer(canvas: &mut [u8], w: u32, h: u32, font: &Font, description: &str, s: f32, position: &str) {
-    ui::rule(
-        canvas,
-        w,
-        h,
-        ROW_X * s,
-        FOOTER_RULE_Y * s,
-        ROW_W * s,
-        0.08,
-    );
-    let cy = FOOTER_CY * s;
+    let _ = (FOOTER_RULE_Y, FOOTER_CY);
+    let cy = h as f32 - 22.0 * s;
     let hint_st = ui::Style::new(ui::T_MICRO * s, ui::INK3);
     let reg = ui::ui_regular();
     let right = (ROW_X + ROW_W - 6.0) * s;
@@ -840,7 +816,7 @@ pub fn draw_launcher_panel_with_data(
     data: &LauncherData,
     _bg_origin: (f32, f32),
 ) {
-    debug_assert_eq!((w, h), (PANEL_W, PANEL_H));
+    debug_assert!((PANEL_W..=2 * PANEL_W).contains(&w));
     let s = w as f32 / PANEL_W as f32;
     let all = data.filtered_all();
     let total = all.len();
@@ -931,18 +907,16 @@ pub fn draw_launcher_panel_with_data(
         // Zero scrollbar clutter.
     }
 
-    // 5. Footer: subtle rule, selected app description, keycap hints.
-    let footer_desc = if let Some(app) = all.get(selected_idx) {
-        if app.comment.is_empty() {
+    // 5. Footer only when results are present (keeps empty state compact & clean).
+    if let Some(app) = all.get(selected_idx) {
+        let footer_desc = if app.comment.is_empty() {
             app.name
         } else {
             app.comment
-        }
-    } else {
-        "Type to filter installed applications"
-    };
-    let position = if total > 0 { format!("{} of {total}", selected_idx + 1) } else { String::new() };
-    draw_footer(canvas, w, h, font, footer_desc, s, &position);
+        };
+        let position = format!("{} of {total}", selected_idx + 1);
+        draw_footer(canvas, w, h, font, footer_desc, s, &position);
+    }
 }
 
 /// Draw the launcher with the video defaults.
@@ -1172,6 +1146,18 @@ pub fn live_visible_count() -> usize {
     with_live(|d| d.match_count().min(ROW_COUNT))
 }
 
+/// Live dynamic height for the launcher panel based on current filtered results.
+/// Falls back to `PANEL_H` before apps are loaded so default tests stay 504x366.
+pub fn live_panel_height() -> u32 {
+    with_live(|d| {
+        if d.apps.is_empty() && d.query.is_empty() {
+            PANEL_H
+        } else {
+            height_for_count(d.match_count())
+        }
+    })
+}
+
 /// Fresh search: empty query, selection back to the top result.
 /// Called on launcher entry, after a launch, and on Esc.
 pub fn live_reset() {
@@ -1310,36 +1296,17 @@ mod tests {
     }
 
     #[test]
-    fn layout_for_count_stretches_to_block_bottom() {
-        // 1..5 rows tile the whole row block: first row at 74, last
-        // row bottom at 353.5, no gaps, text/icon centred per row.
-        for n in 1..ROW_COUNT {
+    fn filtered_rows_preserve_pitch_and_footer_space() {
+        for n in 1..=ROW_COUNT {
             let l = launcher_layout_for_count(n);
-            assert!((l.rows[0].y - ROW_Y0).abs() < 0.001, "n={n}");
-            assert!(
-                (l.rows[n - 1].y + l.rows[n - 1].h - ROW_BLOCK_BOTTOM).abs() < 0.01,
-                "n={n}: last row bottom {} != {ROW_BLOCK_BOTTOM}",
-                l.rows[n - 1].y + l.rows[n - 1].h
-            );
-            for i in 1..n {
-                assert!(
-                    (l.rows[i].y - (l.rows[i - 1].y + l.rows[i - 1].h)).abs() < 0.01,
-                    "n={n}: gap before row {i}"
-                );
-                assert_eq!(l.rows[i].h, l.rows[0].h, "n={n}: uneven rows");
+            assert_eq!(l.rows[0].y, ROW_Y0);
+            assert_eq!(l.panel.h - l.rows[n-1].y - l.rows[n-1].h, 46.0);
+            for i in 0..n {
+                assert_eq!(l.rows[i].h,40.0);
+                assert_eq!(l.rows[i].cy(),l.icon_slots[i].cy());
+                if i>0 { assert_eq!(l.rows[i].y-l.rows[i-1].y-l.rows[i-1].h,2.0); }
             }
-            // Name+comment block (26 px) vertically centred in the row.
-            assert!(
-                (l.name_top_off + TEXT_BLOCK_H / 2.0 - l.rows[0].h / 2.0).abs() < 0.01,
-                "n={n}: text not centred"
-            );
-            assert_eq!(l.comment_top_off - l.name_top_off, COMMENT_TOP_OFF - NAME_TOP_OFF);
-            // Icon slot centred in its row.
-            assert!((l.icon_slots[0].cy() - (l.rows[0].y + l.rows[0].h / 2.0)).abs() < 0.01);
-            // Unused slots are zero rects (hit-test never matches).
-            for i in n..ROW_COUNT {
-                assert_eq!(l.rows[i].h, 0.0, "n={n}: slot {i} not zeroed");
-            }
+            assert!(l.rows[n..].iter().all(|r|r.h==0.0));
         }
     }
 

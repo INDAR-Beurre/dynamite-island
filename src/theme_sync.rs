@@ -571,23 +571,7 @@ pub fn sync_palette(p: &ThemePalette) -> SyncReport {
         }
     }
 
-    // 4. swaync notification daemon + live CSS reload
-    let swaync_css = home.join(".config/mango/swaync/style.css");
-    if swaync_css.exists() {
-        snapshot_file("swaync-style.css", &swaync_css);
-        if let Ok(text) = std::fs::read_to_string(&swaync_css) {
-            let updated = update_swaync_css(&text, p);
-            match write_atomic(&swaync_css, &updated) {
-                Ok(()) => {
-                    rep.updated.push("swaync/style.css".to_string());
-                    if run_quiet("swaync-client", &["--reload-css"], None) {
-                        rep.reloaded.push("swaync".to_string());
-                    }
-                }
-                Err(e) => rep.errors.push(format!("swaync/style.css: {e}")),
-            }
-        }
-    }
+    // 4. Notifications are now native inside Dynamite Island (swaync removed).
 
     // 5. GTK 3 & GTK 4 subtle CSS tokens
     for rel in [".config/gtk-3.0/gtk.css", ".config/gtk-4.0/gtk.css"] {
@@ -627,9 +611,7 @@ pub fn restore_previous() -> SyncReport {
             rep.reloaded.push("mango".to_string());
         }
     }
-    if run_quiet("swaync-client", &["--reload-css"], None) {
-        rep.reloaded.push("swaync".to_string());
-    }
+    // Notifications are native inside Dynamite Island (swaync removed).
     rep
 }
 

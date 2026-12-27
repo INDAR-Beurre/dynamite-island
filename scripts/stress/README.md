@@ -22,11 +22,11 @@ read into `[0u8; 512]` and turned into a word with
 
 | kind | words |
 | --- | --- |
-| state (`IslandState::from_word`) | `collapsed` `dictation` `lock` `power` `music` `calendar` `controlcenter` `launcher` `wallpaper` `themes` `clipboard` `traymenu` |
-| lockscreen | `lockscreen` `unlock` `locktype` `lockback` `lockwrong` |
+| state (`IslandState::from_word`) | `collapsed` `dictation` `power` `music` `calendar` `controlcenter` `launcher` `wallpaper` `themes` `clipboard` `traymenu` |
+| visual preview | `lock-preview` `unlock` `locktype` `lockback` `lockwrong` |
 | dictation | `dictation_start` `dictation_end` `dictation_bars:<floats>` |
 | misc | `clock` (= `collapsed`) `reload` |
-| **destructive** | `quit` — stops the island |
+| **destructive** | `quit` — stops the island. The harness also refuses both authenticated lock commands. |
 
 Consequences the tests encode:
 
@@ -90,7 +90,7 @@ squashed, or has lost its background — unlike a not-blank check.
 | group | what it does | count |
 | --- | --- | --- |
 | `protocol_fuzz` | every word × 12 malformed-argument variants (empty, space, NUL, `\x00\x00\x01`, `\n`, `\r\n`, non-UTF-8 `\xff\xfe\xfd`, `\x80\x81`, 4 KB ASCII, long UTF-8, 200 KB, 1 MB); every word + NUL/non-UTF-8/long garbage as a batch inertness check; case near-misses; whitespace-padded words (must be accepted); all 132 two-word datagrams; newline injection; 10 `dictation_bars` payloads incl. NaN/±inf/arity 120; 4 × 1000-command rapid fire; socket still a datagram socket | 628 |
-| `state_machine` | forward + reverse sweeps, full 12×12 transition matrix, lockscreen/typing/unlock cycles, `locktype` saturation at 32, dictation cycle, 40 seeded random transitions; every drive bounded at 1500 ms | 220 |
+| `state_machine` | forward + reverse sweeps, full 11×11 transition matrix, lockscreen/typing/unlock cycles, `locktype` saturation at 32, dictation cycle, 40 seeded random transitions; every drive bounded at 1500 ms | 220 |
 | `load_leak` | 200 iterations of lockscreen → unlock → launcher → wallpaper → collapsed, VmRSS sampled every iteration | 200 |
 | `latency` | 120 send → accepted round-trips, p50/p95/p99 | 120 |
 | `liveness` | process live, socket is a dgram, socket answers, pill on screen, CPU advances while drawing (plus a pill check after *every* group) | 5 |

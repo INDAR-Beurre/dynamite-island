@@ -93,7 +93,7 @@ def main():
 
     cases = [
         ("drop calendar", "state_machine", drop(b"calendar")),
-        ("drop lock", "state_machine", drop(b"lock")),
+        ("drop preview", "state_machine", drop(b"lock-preview")),
         ("fake 3000ms latency", "latency", slow),
     ]
     for label, group, mut in cases:

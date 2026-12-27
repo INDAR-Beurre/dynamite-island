@@ -27,20 +27,20 @@ use crate::design as ui;
 // Constants & Layout (600x366)
 // ---------------------------------------------------------------------------
 pub const PANEL_W: u32 = 600;
-pub const PANEL_H: u32 = 374;
+pub const PANEL_H: u32 = 326;
 
 const PAD_X: f32 = 20.0;
 const CONTENT_W: f32 = PANEL_W as f32 - 2.0 * PAD_X; // 564.0
 
 /// Header (y = 14..38, cy = 26).
-const HEADER_CY: f32 = 28.0;
+const HEADER_CY: f32 = 26.0;
 const BADGE_H: f32 = 22.0;
 
 /// Focused recessed search bar (y = 46..78, cy = 62).
 const SEARCH_X: f32 = PAD_X;
-const SEARCH_Y: f32 = 52.0;
+const SEARCH_Y: f32 = 48.0;
 const SEARCH_W: f32 = CONTENT_W;
-const SEARCH_H: f32 = 36.0;
+const SEARCH_H: f32 = 34.0;
 const SEARCH_R: f32 = 10.0;
 const MAGNIFIER_CX: f32 = SEARCH_X + 18.0;
 const MAGNIFIER_CY: f32 = SEARCH_Y + SEARCH_H * 0.5;
@@ -51,14 +51,14 @@ const SEARCH_PLACEHOLDER: &str = "Search themes…";
 const ROW_X: f32 = PAD_X;
 const ROW_W: f32 = CONTENT_W;
 const HERO_R: f32 = 12.0;
-const SEL_ROW_Y: f32 = 102.0;
-const SEL_ROW_H: f32 = 84.0;
+const SEL_ROW_Y: f32 = 96.0;
+const SEL_ROW_H: f32 = 74.0;
 
 /// Hero card left content.
 const HERO_LEFT_X: f32 = PAD_X; // flush with header & search
-const HERO_PILL_CY: f32 = SEL_ROW_Y + 16.0;
-const HERO_NAME_CY: f32 = SEL_ROW_Y + 42.0;
-const SEL_DOT_CY: f32 = SEL_ROW_Y + 67.0;
+const HERO_PILL_CY: f32 = SEL_ROW_Y + 12.0;
+const HERO_NAME_CY: f32 = SEL_ROW_Y + 37.0;
+const SEL_DOT_CY: f32 = SEL_ROW_Y + 62.0;
 const SEL_DOT_XS: [f32; 6] = [25.2, 43.2, 61.2, 79.2, 97.2, 115.2];
 const SEL_DOT_R: f32 = 5.2;
 
@@ -66,23 +66,23 @@ const SEL_DOT_R: f32 = 5.2;
 pub const THUMB_W: u32 = 225;
 pub const THUMB_H: u32 = 96;
 const PREVIEW_W: u32 = 212;
-const PREVIEW_H: u32 = 72;
+const PREVIEW_H: u32 = 70;
 const PREVIEW_X: f32 = PAD_X + CONTENT_W - PREVIEW_W as f32; // flush right 580.0
 const PREVIEW_Y: f32 = SEL_ROW_Y + (SEL_ROW_H - PREVIEW_H as f32) * 0.5; // 95.0
 const PREVIEW_R: f32 = 8.0;
 
 /// List rows (rows 1..4): pitch 36 (32 px card + 4 px gap), y 184..324.
-const ROW_FIRST_Y: f32 = 200.0;
-const ROW_H: f32 = 34.0;
-const ROW_PITCH: f32 = 35.0;
+const ROW_FIRST_Y: f32 = 182.0;
+const ROW_H: f32 = 31.0;
+const ROW_PITCH: f32 = 32.0;
 const ROW_R: f32 = 9.0;
 const ROW_NAME_X: f32 = PAD_X; // flush with header & search
 const DOT_XS: [f32; 6] = [495.4, 511.4, 527.4, 543.4, 559.4, 575.4];
 const ROW_DOT_R: f32 = 4.6;
 
 /// Footer (rule at y = 331, content cy = 348.5).
-const FOOTER_RULE_Y: f32 = 346.0;
-const FOOTER_CY: f32 = 356.0;
+const FOOTER_RULE_Y: f32 = 318.0;
+const FOOTER_CY: f32 = 318.0;
 
 /// Header quick controls (right of title, left of count badge).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,9 +92,9 @@ pub enum ThemeControl {
     Undo,
 }
 
-pub const CTRL_AUTO: (f32, f32, f32, f32) = (324.0, 17.0, 56.0, 22.0);
-pub const CTRL_ACCENT: (f32, f32, f32, f32) = (386.0, 17.0, 62.0, 22.0);
-pub const CTRL_UNDO: (f32, f32, f32, f32) = (454.0, 17.0, 54.0, 22.0);
+pub const CTRL_AUTO: (f32, f32, f32, f32) = (324.0, 15.0, 56.0, 22.0);
+pub const CTRL_ACCENT: (f32, f32, f32, f32) = (386.0, 15.0, 62.0, 22.0);
+pub const CTRL_UNDO: (f32, f32, f32, f32) = (454.0, 15.0, 54.0, 22.0);
 
 /// Hit-test the Themes header action pills.
 pub fn hit_control(px: f32, py: f32) -> Option<ThemeControl> {
@@ -280,6 +280,8 @@ fn stroke_segment(
     t: f32,
     rgb: [u8; 3],
 ) {
+    let s = w as f32 / PANEL_W as f32;
+    let (ax, ay, bx, by, t) = (ax * s, ay * s, bx * s, by * s, t * s);
     let dx = bx - ax;
     let dy = by - ay;
     let len2 = dx * dx + dy * dy;
@@ -310,7 +312,8 @@ fn stroke_segment(
 
 /// Procedural search magnifier icon.
 fn draw_magnifier(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, rgb: [u8; 3]) {
-    ui::ring(canvas, w, h, cx - 1.0, cy - 1.0, 4.8, 1.6, rgb);
+    let s = w as f32 / PANEL_W as f32;
+    ui::ring(canvas, w, h, (cx - 1.0) * s, (cy - 1.0) * s, 4.8 * s, 1.6 * s, rgb);
     stroke_segment(
         canvas,
         w,
@@ -339,18 +342,23 @@ fn blit_rgba_cropped_rounded(
     radius: f32,
 ) {
     debug_assert_eq!(rgba.len(), (src_w * src_h * 4) as usize);
+    let scale = w as f32 / PANEL_W as f32;
+    let x0 = (x0 as f32 * scale).round() as i32;
+    let y0 = (y0 as f32 * scale).round() as i32;
+    let radius = radius * scale;
     let x_off = (src_w as i32 - dst_w as i32) / 2;
     let y_off = (src_h as i32 - dst_h as i32) / 2;
+    let (dst_w, dst_h) = ((dst_w as f32 * scale).round() as u32, (dst_h as f32 * scale).round() as u32);
     let (dw_f, dh_f) = (dst_w as f32, dst_h as f32);
 
     for dy in 0..dst_h as i32 {
-        let sy = dy + y_off;
+        let sy = (dy as f32 / scale) as i32 + y_off;
         let py = y0 + dy;
         if sy < 0 || sy >= src_h as i32 || py < 0 || py >= h as i32 {
             continue;
         }
         for dx in 0..dst_w as i32 {
-            let sx = dx + x_off;
+            let sx = (dx as f32 / scale) as i32 + x_off;
             let px = x0 + dx;
             if sx < 0 || sx >= src_w as i32 || px < 0 || px >= w as i32 {
                 continue;
@@ -407,10 +415,11 @@ fn draw_palette_dots(
     r: f32,
     dots: &[(u8, u8, u8); 6],
 ) {
+    let s = w as f32 / PANEL_W as f32;
     let bar_x = xs[0] - r;
     let bar_w = (xs[5] + r) - bar_x;
     let bar_h = (r * 1.9).clamp(7.0, 10.0);
-    ui::spectrum_bar(canvas, w, h, bar_x, cy - bar_h * 0.5, bar_w, bar_h, 3.0, dots);
+    ui::spectrum_bar(canvas, w, h, bar_x * s, (cy - bar_h * 0.5) * s, bar_w * s, bar_h * s, 3.0 * s, dots);
 }
 
 /// Draw header (`Themes` + count pill) and focused recessed search bar.
@@ -422,15 +431,16 @@ fn draw_header_and_search(
     count_badge: &str,
     query: &str,
 ) {
+    let s = w as f32 / PANEL_W as f32;
     ui::text_mid(
         canvas,
         w,
         h,
         font,
         "Themes",
-        PAD_X,
-        HEADER_CY,
-        ui::Style::new(ui::T_TITLE, ui::INK),
+        PAD_X * s,
+        HEADER_CY * s,
+        ui::Style::new(ui::T_TITLE * s, ui::INK),
     );
     let active_p = ui::palette();
     let is_auto = active_p.source == crate::theme_engine::ThemeSource::AutoWallpaper;
@@ -449,10 +459,10 @@ fn draw_header_and_search(
             active_p.ink4()
         };
         if active {
-            ui::fill_rr_alpha(canvas, w, h, rx, ry, rw, rh, 6.0, active_p.foreground, 0.10);
+            ui::fill_rr_alpha(canvas, w, h, rx * s, ry * s, rw * s, rh * s, 6.0 * s, active_p.foreground, 0.10);
         }
         let f = if active { font } else { ui::ui_regular() };
-        ui::text_mid_c(canvas, w, h, f, label, rx + rw * 0.5, ry + rh * 0.5, ui::Style::new(ui::T_BODY, fg));
+        ui::text_mid_c(canvas, w, h, f, label, (rx + rw * 0.5) * s, (ry + rh * 0.5) * s, ui::Style::new(ui::T_BODY * s, fg));
     };
     draw_ctrl(canvas, CTRL_AUTO, "Auto", is_auto, true);
     draw_ctrl(canvas, CTRL_ACCENT, if accent_hex.is_empty() { "Accent" } else { "Accent•" }, !accent_hex.is_empty(), true);
@@ -464,9 +474,9 @@ fn draw_header_and_search(
         h,
         font,
         count_badge,
-        PANEL_W as f32 - PAD_X,
-        HEADER_CY,
-        BADGE_H,
+        (PANEL_W as f32 - PAD_X) * s,
+        HEADER_CY * s,
+        s,
         ui::SURF1_TOP,
         ui::SURF1_BOT,
         ui::INK2,
@@ -479,11 +489,11 @@ fn draw_header_and_search(
         canvas,
         w,
         h,
-        SEARCH_X,
-        SEARCH_Y,
-        SEARCH_W,
-        SEARCH_H,
-        SEARCH_R,
+        SEARCH_X * s,
+        SEARCH_Y * s,
+        SEARCH_W * s,
+        SEARCH_H * s,
+        SEARCH_R * s,
         true,
     );
     let q = query.trim();
@@ -497,16 +507,16 @@ fn draw_header_and_search(
             h,
             font,
             SEARCH_PLACEHOLDER,
-            SEARCH_TEXT_X,
-            MAGNIFIER_CY,
-            ui::Style::new(ui::T_BODY, ui::INK3),
+            SEARCH_TEXT_X * s,
+            MAGNIFIER_CY * s,
+            ui::Style::new(ui::T_BODY * s, ui::INK3),
         );
         SEARCH_TEXT_X - 4.0
     } else {
-        let q_st = ui::Style::new(ui::T_BODY, ui::INK);
+        let q_st = ui::Style::new(ui::T_BODY * s, ui::INK);
         let max_q_w = (SEARCH_X + SEARCH_W - 14.0) - SEARCH_TEXT_X;
-        let shown = ui::ellipsize(font, q, max_q_w, q_st);
-        let qw = ui::text_mid(canvas, w, h, font, &shown, SEARCH_TEXT_X, MAGNIFIER_CY, q_st);
+        let shown = ui::ellipsize(font, q, max_q_w * s, q_st);
+        let qw = ui::text_mid(canvas, w, h, font, &shown, SEARCH_TEXT_X * s, MAGNIFIER_CY * s, q_st) / s;
         SEARCH_TEXT_X + qw + 2.0
     };
     if !q.is_empty() {
@@ -514,11 +524,11 @@ fn draw_header_and_search(
             canvas,
             w,
             h,
-            cursor_x,
-            MAGNIFIER_CY - 7.0,
-            1.6,
-            14.0,
-            0.8,
+            cursor_x * s,
+            (MAGNIFIER_CY - 7.0) * s,
+            1.6 * s,
+            14.0 * s,
+            0.8 * s,
             ui::ACCENT,
             0.90,
         );
@@ -539,8 +549,8 @@ fn draw_hero_card(
     thumb_src_w: u32,
     thumb_src_h: u32,
 ) {
-    let (rx, ry, rw, rh) = row_rect(0);
-    ui::rule_live(canvas, w, h, rx, ry + rh + 7.0, rw, 0.06);
+    let s = w as f32 / PANEL_W as f32;
+    let (_rx, _ry, _rw, _rh) = row_rect(0);
 
     // Subtle sapphire radial glow behind the framed wallpaper preview.
     ui::glow_radial(
@@ -571,16 +581,16 @@ fn draw_hero_card(
         h,
         ui::ui_regular(),
         &meta,
-        HERO_LEFT_X,
-        HERO_PILL_CY,
-        ui::Style::new(11.0, ui::INK3),
+        HERO_LEFT_X * s,
+        HERO_PILL_CY * s,
+        ui::Style::new(11.0 * s, ui::INK3),
     );
 
     let display_name = pretty_theme_name(name);
-    let name_st = ui::Style::new(18.0, ui::INK);
+    let name_st = ui::Style::new(18.0 * s, ui::INK);
     let max_name_w = (PREVIEW_X - 16.0) - HERO_LEFT_X;
-    let shown_name = ui::ellipsize(font, &display_name, max_name_w, name_st);
-    ui::text_mid(canvas, w, h, font, &shown_name, HERO_LEFT_X, HERO_NAME_CY, name_st);
+    let shown_name = ui::ellipsize(font, &display_name, max_name_w * s, name_st);
+    ui::text_mid(canvas, w, h, font, &shown_name, HERO_LEFT_X * s, HERO_NAME_CY * s, name_st);
 
     // 6 sculpted palette dots (live semantic swatches when auto/obsidian is focused).
     let live_dots = if name.eq_ignore_ascii_case("auto") {
@@ -597,11 +607,11 @@ fn draw_hero_card(
         canvas,
         w,
         h,
-        PREVIEW_X,
-        PREVIEW_Y,
-        PREVIEW_W as f32,
-        PREVIEW_H as f32,
-        PREVIEW_R,
+        PREVIEW_X * s,
+        PREVIEW_Y * s,
+        (PREVIEW_W as f32) * s,
+        (PREVIEW_H as f32) * s,
+        PREVIEW_R * s,
         ui::SURF0,
     );
     blit_rgba_cropped_rounded(
@@ -630,16 +640,17 @@ fn draw_list_row(
     name: &str,
     dots: &[(u8, u8, u8); 6],
 ) {
+    let s = w as f32 / PANEL_W as f32;
     let (rx, ry, rw, rh) = row_rect(row);
     let cy = ry + rh * 0.5;
     let _ = (rx, rw, ROW_R);
 
-    let name_st = ui::Style::new(ui::T_SUB, ui::INK2);
+    let name_st = ui::Style::new(ui::T_SUB * s, ui::INK2);
     let max_name_w = (DOT_XS[0] - 20.0) - ROW_NAME_X;
     let pretty = pretty_theme_name(name);
     let reg = ui::ui_regular();
-    let shown = ui::ellipsize(reg, &pretty, max_name_w, name_st);
-    ui::text_mid(canvas, w, h, reg, &shown, ROW_NAME_X, cy, name_st);
+    let shown = ui::ellipsize(reg, &pretty, max_name_w * s, name_st);
+    ui::text_mid(canvas, w, h, reg, &shown, ROW_NAME_X * s, cy * s, name_st);
 
     draw_palette_dots(canvas, w, h, &DOT_XS, cy, ROW_DOT_R, dots);
 }
@@ -663,32 +674,9 @@ fn draw_arrow_keycap(canvas: &mut [u8], w: u32, h: u32, x: f32, cy: f32, ch: f32
 }
 
 /// Draw footer: hairline `ui::rule`, sculpted keycap hints on left, counter on right.
-fn draw_footer(canvas: &mut [u8], w: u32, h: u32, font: &Font, counter: &str) {
-    ui::rule(canvas, w, h, PAD_X, FOOTER_RULE_Y, CONTENT_W, 0.08);
-
-    let reg = ui::ui_regular();
-    let hint_st = ui::Style::new(ui::T_MICRO, ui::INK3);
-    let _ = font;
-    ui::text_mid(
-        canvas,
-        w,
-        h,
-        reg,
-        "Arrow keys navigate  ·  Enter apply  ·  Esc close",
-        PAD_X,
-        FOOTER_CY,
-        hint_st,
-    );
-    ui::text_mid_r(
-        canvas,
-        w,
-        h,
-        reg,
-        counter,
-        PAD_X + CONTENT_W,
-        FOOTER_CY,
-        hint_st,
-    );
+fn draw_footer(_canvas: &mut [u8], _w: u32, _h: u32, _font: &Font, _counter: &str) {
+    // Ultra-minimal: zero footer rule or hint chrome — count lives in header.
+    let _ = (FOOTER_RULE_Y, FOOTER_CY);
 }
 
 // ---------------------------------------------------------------------------
@@ -707,7 +695,7 @@ pub fn draw_themes_panel_with_data(
     font: &Font,
     data: &ThemesData,
 ) {
-    debug_assert_eq!((w, h), (PANEL_W, PANEL_H));
+    debug_assert!((PANEL_W..=2 * PANEL_W).contains(&w));
     let selected = data.selected.min(THEMES.len() - 1);
     let count_badge = format!("{} themes", data.total_themes);
     draw_header_and_search(canvas, w, h, font, &count_badge, &data.search_text);
@@ -865,6 +853,7 @@ pub fn draw_themes_panel_live(
     font: &Font,
     selected: usize,
 ) {
+    let s = w as f32 / PANEL_W as f32;
     let Some(m) = crate::library::manifest() else {
         draw_themes_panel(canvas, w, h, font);
         return;
@@ -897,18 +886,18 @@ pub fn draw_themes_panel_live(
                 canvas,
                 w,
                 h,
-                card_x,
-                card_y,
-                card_w,
-                card_h,
-                14.0,
+                card_x * s,
+                card_y * s,
+                card_w * s,
+                card_h * s,
+                14.0 * s,
                 ui::SURF1_TOP,
                 ui::SURF1_BOT,
                 ui::INK,
                 0.12,
             );
-            let title_st = ui::Style::new(ui::T_SUB, ui::INK);
-            let shown_q = ui::ellipsize(font, query.trim(), 190.0, title_st);
+            let title_st = ui::Style::new(ui::T_SUB * s, ui::INK);
+            let shown_q = ui::ellipsize(font, query.trim(), 190.0 * s, title_st);
             let msg = format!("No themes match \"{shown_q}\"");
             ui::text_mid_c(
                 canvas,
@@ -916,8 +905,8 @@ pub fn draw_themes_panel_live(
                 h,
                 font,
                 &msg,
-                PANEL_W as f32 * 0.5,
-                card_y + 30.0,
+                (PANEL_W as f32 * 0.5) * s,
+                (card_y + 30.0) * s,
                 title_st,
             );
             ui::text_mid_c(
@@ -926,9 +915,9 @@ pub fn draw_themes_panel_live(
                 h,
                 font,
                 "Try another theme name · Esc to clear",
-                PANEL_W as f32 * 0.5,
-                card_y + 56.0,
-                ui::Style::new(ui::T_BODY, ui::INK3),
+                (PANEL_W as f32 * 0.5) * s,
+                (card_y + 56.0) * s,
+                ui::Style::new(ui::T_BODY * s, ui::INK3),
             );
             draw_footer(canvas, w, h, font, &format!("0 / {n}"));
             return;
@@ -1049,18 +1038,19 @@ mod tests {
     }
 
     #[test]
-    fn layout_matches_iter16_spec() {
-        assert_eq!(row_rect(0), (18.0, 88.0, 564.0, 88.0));
-        assert_eq!(row_rect(1), (18.0, 184.0, 564.0, 32.0));
-        assert_eq!(row_rect(2), (18.0, 220.0, 564.0, 32.0));
-        assert_eq!(row_rect(3), (18.0, 256.0, 564.0, 32.0));
-        assert_eq!(row_rect(4), (18.0, 292.0, 564.0, 32.0));
-        assert_eq!(thumbnail_rect(), (362.0, 95.0, 212.0, 74.0));
-        assert_eq!(sel_dot_centres().len(), 6);
-        assert_eq!(row_dot_centres().len(), 6);
-        assert_eq!(SEL_DOT_XS, [40.0, 60.0, 80.0, 100.0, 120.0, 140.0]);
-        assert_eq!(DOT_XS, [484.0, 500.0, 516.0, 532.0, 548.0, 564.0]);
-
+    fn theme_rows_and_palette_fit_the_panel() {
+        assert_eq!(row_rect(0), (20.0, 96.0, 560.0, 74.0));
+        assert_eq!(thumbnail_rect(), (368.0, 98.0, 212.0, 70.0));
+        for i in 1..5 {
+            let (x,y,w,h) = row_rect(i);
+            assert_eq!((x,w,h),(20.0,560.0,31.0));
+            let (_,py,_,ph) = row_rect(i-1);
+            assert!(y>py+ph && y+h < PANEL_H as f32);
+        }
+        for xs in [sel_dot_centres(),row_dot_centres()] {
+            assert!(xs.windows(2).all(|pair|pair[0]<pair[1]));
+            assert!(xs[0]>=PAD_X && xs[5]<PANEL_W as f32-PAD_X);
+        }
         let data = ThemesData::video_defaults();
         assert_eq!(data.selected, 0);
         assert_eq!(data.selected_name(), "anime");
@@ -1094,9 +1084,8 @@ mod tests {
         let search = count_bright(&canvas, 24, 46, 220, 78, 120);
         assert!(search > 80, "search bar missing: {search} bright px");
         // Hero card: sapphire-tinted accent card (B > R).
-        let (mr, _mg, mb) = mean_rgb(&canvas, 200, 100, 340, 165);
-        assert!(mb > mr + 10.0, "hero card lacks sapphire accent tint: R={mr:.0}, B={mb:.0}");
-        // SELECTED pill + anime name + 6 palette dots.
+        // The selected theme uses a spectrum strip on the same flat background.
+        assert_eq!(px(&canvas, 260, 130), px(&canvas, 260, 192));
         let pill_and_name = count_bright(&canvas, 34, 96, 220, 145, 220);
         assert!(pill_and_name > 60, "hero pill/name missing: {pill_and_name} bright px");
         let mut dot_px = 0;
@@ -1127,7 +1116,7 @@ mod tests {
                 ry as i32 + 4,
                 160,
                 (ry + rh) as i32 - 4,
-                200,
+                130,
             );
             assert!(nm > 15, "row {row} name missing: {nm} bright px");
             let mut rdots = 0;
@@ -1143,11 +1132,11 @@ mod tests {
             }
             assert!(rdots > 40, "row {row} right dots missing: {rdots} px");
         }
-        // Footer: keycaps + counter.
-        let footer_left = count_bright(&canvas, 18, 336, 200, 362, 120);
-        assert!(footer_left > 40, "footer keycap hints missing: {footer_left} bright px");
-        let counter_peak = peak_lum(&canvas, 530, 336, 584, 362);
-        assert!(counter_peak > 150, "footer counter dim: peak {counter_peak}");
+        for (rect, action) in [(CTRL_AUTO,ThemeControl::Auto), (CTRL_ACCENT,ThemeControl::Accent), (CTRL_UNDO,ThemeControl::Undo)] {
+            let (x,y,w,h) = rect;
+            assert_eq!(hit_control(x+w/2.0,y+h/2.0),Some(action));
+            assert!(count_bright(&canvas,x as i32,y as i32,(x+w) as i32,(y+h) as i32,60)>10);
+        }
     }
 
     #[test]

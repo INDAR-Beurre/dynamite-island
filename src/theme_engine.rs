@@ -90,8 +90,8 @@ impl ThemePalette {
             surface: [0x19, 0x2D, 0x40],             // #192D40
             surface_elevated: [0x24, 0x3C, 0x50],    // #243C50
             surface_translucent: [0x10, 0x1B, 0x29], // #101B29 @ 86-90%
-            pill_alpha: 0.94,
-            panel_alpha: 0.95,
+            pill_alpha: 1.0,
+            panel_alpha: 1.0,
             primary: [0x83, 0xAD, 0xC2],             // #83ADC2
             secondary: [0x56, 0x7F, 0x96],           // #567F96
             accent: [0xE9, 0xC9, 0xA5],              // #E9C9A5
@@ -258,8 +258,8 @@ impl ThemePalette {
             surface,
             surface_elevated,
             surface_translucent,
-            pill_alpha: if is_obsidian { 1.0 } else { 0.86 },
-            panel_alpha: if is_obsidian { 1.0 } else { 0.90 },
+            pill_alpha: 1.0,
+            panel_alpha: 1.0,
             primary,
             secondary,
             accent,
@@ -712,8 +712,8 @@ pub fn extract_from_rgb(rgb: &[u8], w: usize, h: usize, hash: u64, name: &str) -
         surface,
         surface_elevated,
         surface_translucent: background,
-        pill_alpha: 0.94,
-        panel_alpha: 0.95,
+        pill_alpha: 1.0,
+        panel_alpha: 1.0,
         primary,
         secondary,
         accent,
@@ -812,8 +812,8 @@ pub fn from_theme_dots(name: &str, dots: &[(u8, u8, u8); 6]) -> ThemePalette {
         surface,
         surface_elevated,
         surface_translucent: background,
-        pill_alpha: 0.94,
-        panel_alpha: 0.95,
+        pill_alpha: 1.0,
+        panel_alpha: 1.0,
         primary,
         secondary,
         accent,

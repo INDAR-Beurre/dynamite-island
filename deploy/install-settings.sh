@@ -4,7 +4,7 @@
 #   ./deploy/install-settings.sh            # install or repair
 #   ./deploy/install-settings.sh --check    # report only, change nothing
 #
-# Writes (absent files only — existing files are preserved, like install.sh):
+# Backs up an existing app before updating it. Keeps custom launchers and desktop entries.
 #   ~/.local/share/dynamite-settings/dynamite_settings.py
 #   ~/.local/bin/dynamite-settings
 #   ~/.local/share/applications/dynamite-settings.desktop
@@ -52,8 +52,21 @@ echo "install Dynamite Settings from $HERE"
 # Use the checkout copy when the app is bundled; otherwise repair the
 # launcher and .desktop entry from the installed copy.
 if [ -f "$CHECKOUT_APP" ]; then
-    [ "$CHECK" -eq 0 ] && mkdir -p "$APP_DIR"
-    write "$APP" "$(cat "$CHECKOUT_APP")"
+    if [ "$CHECK" -eq 0 ]; then mkdir -p "$APP_DIR"; fi
+    if [ -e "$APP" ] && ! cmp -s "$CHECKOUT_APP" "$APP"; then
+        if [ "$CHECK" -eq 1 ]; then
+            note "would update $APP (with a timestamped backup)"
+        else
+            BACKUP_DIR="$APP_DIR/backups"
+            mkdir -p "$BACKUP_DIR"
+            BACKUP="$BACKUP_DIR/dynamite_settings.$(date +%Y%m%d-%H%M%S).py"
+            cp -p "$APP" "$BACKUP"
+            install -m 644 "$CHECKOUT_APP" "$APP"
+            note "updated $APP (previous copy: $BACKUP)"
+        fi
+    else
+        write "$APP" "$(cat "$CHECKOUT_APP")"
+    fi
 else
     if [ -f "$APP" ]; then
         note "keeping the installed app at $APP"

@@ -57,10 +57,15 @@
 //! - SIGTERM/SIGINT stop the loop cleanly.
 
 use std::os::unix::net::UnixDatagram;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
@@ -112,7 +117,12 @@ use smithay_client_toolkit::{
 // State-content modules (iter 6 builders, wired in iter 7;
 // music + launcher wired in iter 10; morph in iter 10;
 // lockscreen preview wired in iter 10 — draw-only, see lockscreen.rs).
+mod caffeine8;
 mod calendar_panel;
+mod liquid;
+mod menu_render;
+mod wheel;
+mod notifications;
 mod controlcenter_panel;
 mod design; // shared ink/surface/type tokens + material pass
 mod dictation_canvas; // waveform rendered inside the island pill
@@ -159,6 +169,8 @@ enum IslandState {
     /// it); Esc / Leave / pill-click collapse it like a menu.
     /// Drawn by tray.rs; sized by the open menu's row count.
     TrayMenu,
+    /// Notification Center panel (replaces swaync completely).
+    Notifications,
     /// Fullscreen lockscreen PREVIEW (visual harness only — NOT a
     /// session lock). Deliberately NOT in from_word(): the preview must
     /// bypass begin_morph (no capsule morph for the lockscreen) and is
@@ -181,6 +193,7 @@ impl IslandState {
             "themes" => Self::Themes,
             "clipboard" => Self::Clipboard,
             "traymenu" => Self::TrayMenu,
+            "notifications" => Self::Notifications,
             _ => return None,
         })
     }
@@ -198,6 +211,7 @@ impl IslandState {
             Self::Themes => "themes",
             Self::Clipboard => "clipboard",
             Self::TrayMenu => "traymenu",
+            Self::Notifications => "notifications",
             Self::Lockscreen => "lockscreen",
         }
     }
@@ -213,11 +227,12 @@ impl IslandState {
             Self::Music => (612, cfg().expanded_height),
             Self::Calendar => (342, 262), // iter89: was 280 — column -18, PANEL_H 262 (was 300 iter88)
             Self::ControlCenter => (controlcenter_panel::CC_W, controlcenter_panel::CC_H),
-            Self::Launcher => (504, 366),
+            Self::Launcher => (launcher_panel::PANEL_W, launcher_panel::live_panel_height()),
             Self::Wallpaper => (wallpaper_panel::PANEL_W, wallpaper_panel::PANEL_H),
             Self::Themes => (themes_panel::PANEL_W, themes_panel::PANEL_H),
             Self::Clipboard => clipboard_panel::panel_size(),
             Self::TrayMenu => crate::tray::tray_menu_size(),
+            Self::Notifications => notifications::center_panel_size(),
             Self::Lockscreen => lockscreen_size(),
         }
     }
@@ -226,6 +241,7 @@ impl IslandState {
             Self::Collapsed => 14.0,
             Self::Dictation => ((cfg().bar_height + 5).max(30) as f32) * 0.5,
             Self::Lock => 12.0,
+            Self::Notifications => 22.0,
             // Fullscreen rect: square corners, no capsule.
             Self::Lockscreen => 0.0,
             _ => 20.0,
@@ -269,6 +285,12 @@ struct IslandConfig {
     hover_open: bool,
     scroll_cycle: bool,
     clock_24h: bool,
+    menu_dwell_sec: u64,
+    motion_energy: u32,
+    lock_dim: u32,
+    lock_clock_size: u32,
+    lock_show_date: bool,
+    lock_show_hint: bool,
     hover_state: IslandState,
     /// iter36 a6b: currently applied wallpaper filename (library) and
     /// theme name. Persisted by library::apply_wallpaper / apply_theme.
@@ -289,6 +311,12 @@ impl IslandConfig {
         hover_open: true,
         scroll_cycle: true,
         clock_24h: true,
+        menu_dwell_sec: 12,
+        motion_energy: 50,
+        lock_dim: 52,
+        lock_clock_size: 196,
+        lock_show_date: true,
+        lock_show_hint: true,
         hover_state: IslandState::ControlCenter,
         wallpaper: String::new(),
         theme: String::new(),
@@ -366,6 +394,20 @@ fn parse_config(text: &str) -> IslandConfig {
             "hover_open" => c.hover_open = matches!(v, "1" | "true"),
             "scroll_cycle" => c.scroll_cycle = matches!(v, "1" | "true"),
             "clock_24h" => c.clock_24h = matches!(v, "1" | "true"),
+            "menu_dwell_sec" => {
+                if let Ok(n) = v.parse::<u64>() { c.menu_dwell_sec = n.min(120); }
+            }
+            "motion_energy" => {
+                if let Ok(n) = v.parse::<u32>() { c.motion_energy = n.min(100); }
+            }
+            "lock_dim" => {
+                if let Ok(n) = v.parse::<u32>() { c.lock_dim = n.min(88); }
+            }
+            "lock_clock_size" => {
+                if let Ok(n) = v.parse::<u32>() { c.lock_clock_size = n.clamp(112, 280); }
+            }
+            "lock_show_date" => c.lock_show_date = matches!(v, "1" | "true"),
+            "lock_show_hint" => c.lock_show_hint = matches!(v, "1" | "true"),
             "hover_state" => {
                 if let Some(s) = IslandState::from_word(v) {
                     c.hover_state = s;
@@ -393,7 +435,7 @@ fn load_config() {
     };
     *CONFIG.write().unwrap() = parsed.clone();
     eprintln!(
-        "dynamite-rust: config collapsed_width={} expanded_height={} gap_top={} bar_height={} inner_padding={} anim_ms={} hover_open={} scroll_cycle={} clock_24h={} hover_state={}",
+        "dynamite-rust: config collapsed_width={} expanded_height={} gap_top={} bar_height={} inner_padding={} anim_ms={} hover_open={} scroll_cycle={} clock_24h={} dwell={} motion={} lock={}/{}/{}/{} hover_state={}",
         parsed.collapsed_width,
         parsed.expanded_height,
         parsed.gap_top,
@@ -403,6 +445,12 @@ fn load_config() {
         parsed.hover_open,
         parsed.scroll_cycle,
         parsed.clock_24h,
+        parsed.menu_dwell_sec,
+        parsed.motion_energy,
+        parsed.lock_dim,
+        parsed.lock_clock_size,
+        parsed.lock_show_date,
+        parsed.lock_show_hint,
         parsed.hover_state.word(),
     );
 }
@@ -431,11 +479,6 @@ const BTN_LEFT: u32 = 0x110;
 /// context menu — opens the item's DBusMenu as the TrayMenu
 /// panel, or calls ContextMenu on the item when it has none).
 const BTN_RIGHT: u32 = 0x111;
-
-/// Minimum interval between two wheel-driven menu steps: touchpad
-/// momentum keeps emitting axis events after the flick; the cooldown
-/// caps the cycle rate so one flick = one step.
-const WHEEL_COOLDOWN: Duration = Duration::from_millis(150);
 
 // ---------------------------------------------------------------------------
 // Stage geometry + nav discs OUTSIDE the panel (iter24, item a2).
@@ -511,6 +554,18 @@ const STAGE_W: u32 = (1100.0 + 2.0 * STAGE_PAD_X) as u32;
 /// bottom is 3 + 447 + 15 = 465 and the next gate re-checks the
 /// morph floor.)
 const STAGE_H: u32 = 636;
+
+// Allocate room for the tallest configured music panel, its opening
+// spring (under 10% overshoot) and shadow. Keep the same size throughout
+// a gesture, even when cycling between very different panel heights.
+fn stage_height_for(expanded_height: u32) -> u32 {
+    let padded = expanded_height + expanded_height.div_ceil(10) + 20;
+    STAGE_H.max(padded.next_multiple_of(2))
+}
+
+fn stage_height() -> u32 {
+    stage_height_for(CONFIG.read().unwrap().expanded_height)
+}
 
 /// Render scale (iter108, circles-roundness): the stage is drawn at
 /// logical 1x into a scratch canvas and then upscaled 2x into the shm
@@ -893,7 +948,7 @@ const FROST_FLOOR: f32 = 0.0;
 /// translucency - the fill interior is opaque in both paths (iter85).
 fn frost_alpha(state: IslandState) -> f32 {
     match state {
-        IslandState::Collapsed | IslandState::Dictation | IslandState::Lock => FROST_ALPHA_PILL,
+        IslandState::Collapsed | IslandState::Dictation | IslandState::Lock | IslandState::Notifications => FROST_ALPHA_PILL,
         IslandState::Lockscreen => 1.0,
         _ => FROST_ALPHA_MENU,
     }
@@ -1416,6 +1471,8 @@ fn content_rect(state: IslandState) -> (i32, i32, i32, i32) {
     let pad = if MENU_CYCLE.contains(&state) || state == IslandState::TrayMenu {
         (PANEL_SHADOW_BLUR + PANEL_SHADOW_OFF.1.abs() + NAV_DISC_R + NAV_DISC_GAP + 2.0).ceil()
             as i32
+    } else if state == IslandState::Notifications {
+        14
     } else if state == IslandState::Dictation {
         12
     } else {
@@ -1979,12 +2036,14 @@ enum PressAction {
     /// iter108: DBusMenu row `id` in the open TrayMenu panel —
     /// sends Event(id, "clicked") to the item, then collapses.
     TrayMenuRow(i32),
+    /// Notification Center hit (DND / Clear / Dismiss / Activate).
+    NotifHit(notifications::CenterHit),
     LaunchRow(usize),
     /// iter39 a9: Clipboard row `i` (DRAWN row index — the offset
     /// mapping lives inside `clip_row_select_async`) — copies, then
     /// collapses.
     ClipRow(usize),
-    /// iter34 a6a: CC toggle pill `i` (0 Wi-Fi, 1 Focus, 2 Bluetooth,
+    /// iter34 a6a: CC toggle pill `i` (0 Wi-Fi, 1 caffeine8, 2 Bluetooth,
     /// 3 Night Light) — drives the real system, then redraws from live().
     CcToggle(usize),
     /// Bluetooth tile opens the in-panel device submenu (instead of
@@ -2213,6 +2272,14 @@ fn classify_press(
             // enabled, non-separator row sends Event(id,
             // "clicked"); anything else in the panel is a no-op
             // (title / separator / disabled row), never collapse.
+            if state == IslandState::Notifications {
+                let (ox, oy) = panel_origin(state);
+                let hit = notifications::center_hit(pos.0 as f32 - ox, pos.1 as f32 - oy);
+                if hit != notifications::CenterHit::None {
+                    return PressAction::NotifHit(hit);
+                }
+                return PressAction::NoOp;
+            }
             if state == IslandState::TrayMenu {
                 let (ox, oy) = panel_origin(state);
                 let (px, py) = (pos.0 as f32 - ox, pos.1 as f32 - oy);
@@ -2422,6 +2489,33 @@ fn hhmm() -> String {
     }
 }
 
+fn lock_time() -> String {
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        if cfg().clock_24h {
+            format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+        } else {
+            let h12 = (tm.tm_hour + 11) % 12 + 1;
+            format!("{}:{:02} {}", h12, tm.tm_min, if tm.tm_hour < 12 { "AM" } else { "PM" })
+        }
+    }
+}
+
+fn lock_date() -> String {
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        let day = DAYS.get(tm.tm_wday.max(0) as usize).unwrap_or(&"");
+        let month = MONTHS.get(tm.tm_mon.max(0) as usize).unwrap_or(&"");
+        format!("{day}, {month} {}", tm.tm_mday)
+    }
+}
+
 fn ms_to_next_minute() -> u64 {
     // Milliseconds until just past the next wall-clock minute boundary.
     let now = std::time::SystemTime::now()
@@ -2475,54 +2569,14 @@ fn layout_text(font: &fontdue::Font, text: &str, px: f32) -> TextRow {
     }
 }
 
-/// Inter-Clock static instance (wght 675 / opsz 24, fvar and STAT
-/// removed by the bake), parsed once for the process: the pill
-/// clock's face. fontdue 0.9 cannot select variable axes, so the
-/// baked static is authoritative: the reference's subpixel stem/cap
-/// is 0.1846 (four frames, two wallpapers) and w/cap 3.600; the
-/// wght-550 bake measured 0.1566 (−15%; its stems hide behind modal
-/// integer widths), while 675/24 + tracking lands stem/cap +2.4% and
-/// w/cap −0.3% (scripts/fontcheck.py gate). Search order: Inter-Clock
-/// next to the executable and the repo path, the older Inter-Medium
-/// bake, the variable font (thin — no axes), then Quicksand — never
-/// a panic.
-static CLOCK_FONT: std::sync::OnceLock<Option<fontdue::Font>> = std::sync::OnceLock::new();
-
+/// Inter-Clock (675/24), subset to the ten digits and colon. The clock and
+/// workspace labels never need the full font's thousands of other outlines.
 fn clock_font() -> Option<&'static fontdue::Font> {
-    CLOCK_FONT
-        .get_or_init(|| {
-            let mut candidates: Vec<PathBuf> = Vec::new();
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    // target/release -> repo root, and a packaged layout.
-                    candidates.push(dir.join("../../assets/fonts/Inter-Clock.ttf"));
-                    candidates.push(dir.join("../../../assets/fonts/Inter-Clock.ttf"));
-                    candidates.push(dir.join("assets/fonts/Inter-Clock.ttf"));
-                    candidates.push(dir.join("../../assets/fonts/Inter-Medium.ttf"));
-                    candidates.push(dir.join("../../../assets/fonts/Inter-Medium.ttf"));
-                    candidates.push(dir.join("assets/fonts/Inter-Medium.ttf"));
-                }
-            }
-            if let Some(home) = std::env::var_os("HOME") {
-                candidates.push(PathBuf::from(home).join(".local/share/fonts/Inter.ttf"));
-            }
-            let found = candidates.iter().find_map(|path| {
-                std::fs::read(path)
-                    .ok()
-                    .and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())
-                    .map(|f| (path.clone(), f))
-            });
-            match found {
-                Some((_, f)) => Some(f),
-                None => {
-                    eprintln!(
-                        "dynamite-rust: no clock font found (Inter-Medium.ttf); clock falls back to Quicksand"
-                    );
-                    None
-                }
-            }
-        })
-        .as_ref()
+    static FONT: std::sync::OnceLock<Option<fontdue::Font>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let bytes: &[u8] = include_bytes!("icons/Inter-Clock-Digits.ttf");
+        fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()
+    }).as_ref()
 }
 
 /// The UI face for every panel: Quicksand Bold (static, usWeightClass
@@ -2643,9 +2697,9 @@ fn load_icon_font() -> Option<fontdue::Font> {
 /// Nothing found/decodable => None (draw_lockscreen falls back to opaque
 /// black). ~6 MB while the preview is open, dropped on exit.
 fn preview_size((width, height): (u32, u32)) -> (u32, u32) {
-    let scale = (375_000.0 / (width as f64 * height as f64)).sqrt().min(1.0);
-    ((width as f64 * scale).round().max(1.0) as u32,
-     (height as f64 * scale).round().max(1.0) as u32)
+    // Native logical pixels. Shrinking this to a 375k-pixel thumbnail and
+    // letting the viewport enlarge it was the main source of lock-screen blur.
+    (width, height)
 }
 
 fn load_lock_wallpaper((w, h): (u32, u32)) -> Option<Vec<u8>> {
@@ -2688,6 +2742,89 @@ fn load_lock_wallpaper((w, h): (u32, u32)) -> Option<Vec<u8>> {
     Some(rgba)
 }
 
+fn lock_helper_path() -> Option<PathBuf> {
+    // Limit discovery to the installed layout or the binary's own Cargo checkout.
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let direct = dir.join("deploy/dynamite-lock.py");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let target = dir.parent()?;
+    if target.file_name()? != "target" {
+        return None;
+    }
+    let helper = target.parent()?.join("deploy/dynamite-lock.py");
+    helper.is_file().then_some(helper)
+}
+
+fn run_authenticated_lock() -> ! {
+    if let Some(helper) = lock_helper_path() {
+        let error = std::process::Command::new(&helper).arg("--lock").exec();
+        eprintln!("dynamite-rust: could not launch {}: {error}", helper.display());
+    } else {
+        eprintln!("dynamite-rust: lock helper missing; using the installed password locker");
+    }
+    // Never fall back to the dismissible visual preview. swaylock is a real
+    // session locker and remains the safe fallback if deployment is partial.
+    let error = std::process::Command::new("swaylock")
+        .args(["-f", "-c", "000000"]).exec();
+    eprintln!("dynamite-rust: could not launch swaylock: {error}");
+    std::process::exit(1);
+}
+
+fn spawn_authenticated_lock() {
+    // Route the Power menu and older clients through the exact CLI path.
+    if let Err(err) = std::thread::Builder::new()
+        .name("dynamite-lock".into())
+        .spawn(|| {
+            let result = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe).arg("lock")
+                    .stdin(std::process::Stdio::null()).status()
+            });
+            match result {
+                Ok(status) if status.success() => {}
+                Ok(status) => eprintln!("dynamite-rust: locker exited with {status}"),
+                Err(error) => eprintln!("dynamite-rust: could not start locker: {error}"),
+            }
+        })
+    {
+        eprintln!("dynamite-rust: could not start locker worker: {err}");
+    }
+}
+
+fn render_lock_background_cli(args: &[String]) -> Result<(), (i32, String)> {
+    if args.len() < 5 || args.len() > 6 {
+        return Err((2, "usage: dynamite-rust --render-lock-background PATH WIDTH HEIGHT [DIM]".into()));
+    }
+    let path = PathBuf::from(&args[2]);
+    let w: u32 = args[3].parse().map_err(|_| (2, "invalid lock background width".into()))?;
+    let h: u32 = args[4].parse().map_err(|_| (2, "invalid lock background height".into()))?;
+    if !(64..=8192).contains(&w) || !(64..=8192).contains(&h)
+        || (w as u64 * h as u64) > 16_000_000
+    {
+        return Err((2, "lock background dimensions must be 64..8192 and at most 16 megapixels".into()));
+    }
+    let dim: u32 = if args.len() == 6 {
+        args[5].parse().map_err(|_| (2, "invalid lock dim percentage".into()))?
+    } else { 52 };
+    if dim > 88 {
+        return Err((2, "lock dim percentage must be 0..88".into()));
+    }
+    let wallpaper = load_lock_wallpaper((w, h));
+    let mut canvas = vec![0u8; w as usize * h as usize * 4];
+    lockscreen::draw_lock_background(&mut canvas, w, h, wallpaper.as_deref(), dim, 1.0);
+    for px in canvas.chunks_exact_mut(4) { px.swap(0, 2); }
+    let file = std::fs::File::create(&path)
+        .map_err(|e| (1, format!("create {}: {e}", path.display())))?;
+    let mut encoder = png::Encoder::new(file, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| (1, format!("PNG header: {e}")))?;
+    writer.write_image_data(&canvas).map_err(|e| (1, format!("PNG data: {e}")))?;
+    Ok(())
+}
+
 /// The shared icon font for a state, loading it lazily on first use
 /// (Material Symbols parses to ~19 MB — only Power / ControlCenter /
 /// Music / Launcher pay it, and only once). Takes the OnceLock directly
@@ -2702,6 +2839,7 @@ fn icon_font_for(
         | IslandState::ControlCenter
         | IslandState::Music
         | IslandState::Launcher
+        | IslandState::Notifications
         | IslandState::Lockscreen => icon_font.get_or_init(load_icon_font).as_ref(),
         _ => None,
     }
@@ -2749,7 +2887,37 @@ fn draw_panel_into(
     // (ControlCentre and Launcher fill their own capsules inside
     // their draw fns; the Lockscreen fills the whole fullscreen canvas
     // itself inside lockscreen::draw_lockscreen.)
-    if state != IslandState::ControlCenter
+    if state == IslandState::Notifications {
+        let rim = [42.0f32, 42.0, 44.0];
+        for y in 0..h {
+            let py = y as f32 + 0.5;
+            for x in 0..w {
+                let px = x as f32 + 0.5;
+                let d = rounded_rect_sdf(px, py, wf, hf, radius * s);
+                let a = (0.5 - d).clamp(0.0, 1.0);
+                if a <= 0.002 {
+                    continue;
+                }
+                let i = ((y * w + x) * 4) as usize;
+                let mut r = 0.0f32;
+                let mut g = 0.0f32;
+                let mut b = 0.0f32;
+                if d <= 0.25 && d >= -1.0 {
+                    let band = (1.0 - (d + 0.38).abs() / 0.62).clamp(0.0, 1.0);
+                    let ra = band * 0.68;
+                    r = rim[0] * ra;
+                    g = rim[1] * ra;
+                    b = rim[2] * ra;
+                }
+                canvas[i] = (b * a).round() as u8;
+                canvas[i + 1] = (g * a).round() as u8;
+                canvas[i + 2] = (r * a).round() as u8;
+                canvas[i + 3] = (a * 255.0).round() as u8;
+            }
+        }
+    } else if MENU_CYCLE.contains(&state) && !matches!(state, IslandState::ControlCenter | IslandState::Launcher) {
+        design::obsidian_capsule(canvas, w, h, radius * s);
+    } else if state != IslandState::ControlCenter
         && state != IslandState::Launcher
         && state != IslandState::Lockscreen
     {
@@ -2862,7 +3030,8 @@ fn draw_panel_into(
     }
     match state {
         IslandState::Collapsed => {
-            lock_timer::draw_collapsed(canvas, w, h, clock_font().unwrap_or(font), &hhmm());
+            draw_text_centred_in(canvas, w, h, 0, 0, w, h, clock_font().unwrap_or(font),
+                &hhmm(), lock_timer::text_px(h as f32), 1.0);
         }
         IslandState::Dictation => {
             let status = *DICTATION_STATUS.lock().unwrap();
@@ -2903,10 +3072,12 @@ fn draw_panel_into(
             );
         }
         IslandState::Music => {
+            // Centre the standard media layout inside taller custom panels.
+            let inset = h.saturating_sub((music_panel::PANEL_H as f32 * s).round() as u32) / 2;
             music_panel::draw_music_panel(
-                canvas,
+                &mut canvas[(inset * w * 4) as usize..],
                 w,
-                h,
+                h - inset,
                 font,
                 icon_font,
                 &music_panel::live_cached(),
@@ -2945,6 +3116,9 @@ fn draw_panel_into(
             // capsule background was drawn above, as for every
             // other menu state.
             crate::tray::draw_tray_menu_panel(canvas, w, h, font);
+        }
+        IslandState::Notifications => {
+            notifications::draw_center_panel(canvas, w, h, font, icon_font);
         }
         IslandState::Lockscreen => {
             // Fullscreen lockscreen PREVIEW (iter10 builder, iter14
@@ -3082,7 +3256,13 @@ fn draw_top_row_2x(
         let sy1 = ((poy + hf + pad + 1.5) * s).ceil() as i32;
         for py in sy0.max(0)..sy1.min(bh as i32) {
             let ly = (py as f32 + 0.5) / s - (poy + 1.5);
-            for px in sx0.max(0)..sx1.min(bw as i32) {
+            let right = sx1.min(bw as i32);
+            let skip = if ly >= 0.0 && ly <= hf && wf > 2.0 * radius {
+                ((pox + radius) * s).ceil() as i32..((pox + wf - radius) * s).floor() as i32
+            } else {
+                right..right
+            };
+            for px in (sx0.max(0)..skip.start).chain(skip.end..right) {
                 let lx = (px as f32 + 0.5) / s - pox;
                 let d = rounded_rect_sdf(lx, ly, wf, hf, radius);
                 if d <= 0.0 || d > 4.8 {
@@ -3105,9 +3285,22 @@ fn draw_top_row_2x(
     // 2. Pure plain flat black Dynamic Island pill + whisper-subtle uniform 1 px hairline.
     let rim_v = (34.0 + 18.0 * hover_glow).round() as u8;
     let rim_rgb = [rim_v, rim_v, rim_v];
+    let edge = ((radius + 1.5) * s).ceil() as u32;
     for y in 0..h2 {
         let ly = (y as f32 + 0.5) / s;
-        for x in 0..w2 {
+        let skip = if ly > 1.5 && ly < hf - 1.5 && w2 > 2 * edge
+            && x0 >= 0 && x0 as u32 + w2 <= bw && y0 >= 0 && y0 as u32 + y < bh
+        {
+            let offset = ((y0 as u32 + y) * bw + x0 as u32 + edge) as usize * 4;
+            let span = &mut canvas[offset..offset + (w2 - 2 * edge) as usize * 4];
+            for px in span.chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+            edge..w2 - edge
+        } else {
+            w2..w2
+        };
+        for x in (0..skip.start).chain(skip.end..w2) {
             let lx = (x as f32 + 0.5) / s;
             let d = rounded_rect_sdf(lx, ly, wf, hf, radius);
             let a = (0.5 - d).clamp(0.0, 1.0);
@@ -3253,20 +3446,6 @@ fn draw_dictation_2x(
             clock_opacity,
         );
     }
-}
-
-fn pill_clock_advance(font: &fontdue::Font, text: &str, px: f32) -> f32 {
-    let tracking = lock_timer::TRACKING_PER_PX * px;
-    let n = text.chars().count();
-    let mut width = 0.0f32;
-    for (i, ch) in text.chars().enumerate() {
-        let (m, _) = lock_timer::rasterize_cached(font, ch, px);
-        width += m.advance_width;
-        if i + 1 < n {
-            width += tracking;
-        }
-    }
-    width
 }
 
 fn draw_text_centred_in(
@@ -3566,6 +3745,15 @@ fn with_panel_scratch<R>(need: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
     })
 }
 
+fn free_panel_scratch() {
+    PANEL_SCRATCH.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        if buf.capacity() > 0 {
+            *buf = Vec::new();
+        }
+    });
+}
+
 /// Stage draw (iter24): the canvas is the fixed STAGE_W x STAGE_H
 /// surface (or fullscreen for the lockscreen preview). The panel is
 /// rendered into a panel-sized scratch by draw_panel_into, blitted at
@@ -3590,7 +3778,7 @@ fn draw(
         lockscreen::draw_lockscreen(canvas, w, h, font, icon_font, lock_wallpaper, lock_data);
         return;
     }
-    debug_assert_eq!((w, h), (STAGE_W, STAGE_H));
+    debug_assert_eq!((w, h), (STAGE_W, stage_height()));
     // No full fill: draw_if_ready clears exactly the damage rect, so a
     // settled frame touches ~0.5 MB instead of 3 MB of stage scratch.
     let (pw, ph) = state.size();
@@ -4034,28 +4222,33 @@ fn draw_nav_disc_faded(
     dir: f32,
     opacity: f32,
 ) {
+    draw_nav_disc_scaled(canvas, w, h, cx, cy, dir, opacity, 1.0);
+}
+
+fn draw_nav_disc_scaled(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, dir: f32, opacity: f32, scale: f32) {
+    let radius = NAV_DISC_R * scale;
     if opacity <= 0.0 {
         return;
     }
-    const HALF_W: f32 = 4.0; // chevron tip-to-arm horizontal run
-    const HALF_H: f32 = 6.0; // chevron half height
-    const STROKE: f32 = 2.4;
-    let tip = (cx + dir * HALF_W, cy);
-    let top = (cx - dir * HALF_W, cy - HALF_H);
-    let bot = (cx - dir * HALF_W, cy + HALF_H);
+    let half_w = 4.0 * scale; // chevron tip-to-arm horizontal run
+    let half_h = 6.0 * scale; // chevron half height
+    let stroke = 2.4 * scale;
+    let tip = (cx + dir * half_w, cy);
+    let top = (cx - dir * half_w, cy - half_h);
+    let bot = (cx - dir * half_w, cy + half_h);
     // Drop shadow (iter26), drawn first so the disc covers the overlap;
     // the (1 - dst alpha) gate keeps it off opaque panel content when
     // a morphing panel reaches under a disc.
     {
-        let (sx, sy) = (cx + DISC_SHADOW_OFF.0, cy + DISC_SHADOW_OFF.1);
-        let m = NAV_DISC_R + DISC_SHADOW_BLUR + 1.0;
+        let (sx, sy) = (cx + DISC_SHADOW_OFF.0 * scale, cy + DISC_SHADOW_OFF.1 * scale);
+        let m = radius + DISC_SHADOW_BLUR * scale + 1.0;
         let x0 = ((sx - m).floor() as i32).max(0);
         let x1 = ((sx + m).ceil() as i32).min(w as i32);
         let y0 = ((sy - m).floor() as i32).max(0);
         let y1 = ((sy + m).ceil() as i32).min(h as i32);
         for y in y0..y1 {
             for x in x0..x1 {
-                let a = disc_shadow_alpha(x as f32 + 0.5, y as f32 + 0.5, cx, cy) * opacity;
+                let a = disc_shadow_alpha((x as f32 + 0.5)/scale, (y as f32 + 0.5)/scale, cx/scale, cy/scale) * opacity;
                 if a > 0.0 {
                     let i = (((y as u32 * w) + x as u32) * 4) as usize;
                     composite_black_shadow(canvas, i, a);
@@ -4063,19 +4256,19 @@ fn draw_nav_disc_faded(
             }
         }
     }
-    let x0 = ((cx - NAV_DISC_R - 1.0).floor() as i32).max(0);
-    let x1 = ((cx + NAV_DISC_R + 1.0).ceil() as i32).min(w as i32);
-    let y0 = ((cy - NAV_DISC_R - 1.0).floor() as i32).max(0);
-    let y1 = ((cy + NAV_DISC_R + 1.0).ceil() as i32).min(h as i32);
+    let x0 = ((cx - radius - 1.0).floor() as i32).max(0);
+    let x1 = ((cx + radius + 1.0).ceil() as i32).min(w as i32);
+    let y0 = ((cy - radius - 1.0).floor() as i32).max(0);
+    let y1 = ((cy + radius + 1.0).ceil() as i32).min(h as i32);
     for y in y0..y1 {
         for x in x0..x1 {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
             let i = (((y as u32 * w) + x as u32) * 4) as usize;
             let d_disc = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
-            let a_disc = (NAV_DISC_R + 0.5 - d_disc).clamp(0.0, 1.0) * opacity;
+            let a_disc = (radius + 0.5 - d_disc).clamp(0.0, 1.0) * opacity;
             if a_disc > 0.0 {
                 let inv = 1.0 - a_disc;
-                let ring = (1.0 - ((d_disc - (NAV_DISC_R - 0.7)).abs() / 0.8)).clamp(0.0, 1.0);
+                let ring = (1.0 - ((d_disc - (radius - 0.7 * scale)).abs() / (0.8 * scale))).clamp(0.0, 1.0);
                 let v = 34.0 * ring;
                 canvas[i] = (v * a_disc + canvas[i] as f32 * inv) as u8;
                 canvas[i + 1] = (v * a_disc + canvas[i + 1] as f32 * inv) as u8;
@@ -4084,7 +4277,7 @@ fn draw_nav_disc_faded(
             }
             let d_line = seg_dist(px, py, tip.0, tip.1, top.0, top.1)
                 .min(seg_dist(px, py, tip.0, tip.1, bot.0, bot.1));
-            let a_line = (STROKE / 2.0 + 0.5 - d_line).clamp(0.0, 1.0) * opacity;
+            let a_line = (stroke / 2.0 + 0.5 - d_line).clamp(0.0, 1.0) * opacity;
             if a_line > 0.0 {
                 let inv = 1.0 - a_line;
                 canvas[i] = (237.0 * a_line + canvas[i] as f32 * inv) as u8; // B 0xED
@@ -4292,7 +4485,8 @@ fn draw_morph_frame(
     // target at both ends — the shape behaves like a filled membrane
     // instead of a rigid rect being scaled.
     let tension = (std::f32::consts::PI * frame.raw_progress).sin();
-    let (fw, fh, fr) = (frame.width, frame.height, frame.radius + 3.5 * tension);
+    let (fw, fh) = (frame.width, frame.height);
+    let fr = (frame.radius + 3.5 * tension).min(fw.min(fh) * 0.5);
     // Capsule origin in stage coords: centred horizontally; the top
     // edge interpolates between the endpoints' panel origins (iter30
     // a3c: pill top 3 -> panel top 31 on expand, so the capsule grows
@@ -4316,27 +4510,31 @@ fn draw_morph_frame(
     // r1d §14: exactly one Collapsed endpoint -> the clock migrates
     // (position + size interpolate on the same eased progress), so
     // neither scratch draws it.
+    let same_state_resize = from_state == to_state;
     let is_dictation_pair = (from_state == IslandState::Collapsed
         && to_state == IslandState::Dictation)
         || (from_state == IslandState::Dictation && to_state == IslandState::Collapsed);
-    let migrating_clock = !is_dictation_pair
+    let migrating_clock = !same_state_resize
+        && !is_dictation_pair
         && ((from_state == IslandState::Collapsed) != (to_state == IslandState::Collapsed));
     let __m0 = std::time::Instant::now();
     if redraw_endpoints {
     clear_rect(scratch_from, w, h, region);
     clear_rect(scratch_to, w, h, region);
-    draw_state_into(
-        scratch_from,
-        w,
-        h,
-        from_state,
-        frame.outgoing_scale,
-        font,
-        icon_from,
-        lock_data,
-        lock_wallpaper,
-        migrating_clock,
-    );
+    if !same_state_resize {
+        draw_state_into(
+            scratch_from,
+            w,
+            h,
+            from_state,
+            frame.outgoing_scale,
+            font,
+            icon_from,
+            lock_data,
+            lock_wallpaper,
+            migrating_clock,
+        );
+    }
     draw_state_into(
         scratch_to,
         w,
@@ -4397,56 +4595,74 @@ fn draw_morph_frame(
     // its local mean are dead work — they only fed a fill that
     // short-circuits to black. Keep the branch so a future translucent
     // fill still gets its frost.
+    // CRITICAL HOT-PATH FIX: hoist palette() ONCE per frame instead of
+    // acquiring RwLock + cloning ThemePalette.name (String malloc/free) per pixel!
+    let mp = design::palette();
+    let mp_obsidian = mp.is_obsidian;
+    let mp_bg = mp.background;
+    let mp_alpha = mp.panel_alpha;
+    let solid_bgra: [u8; 4] = if mp_obsidian {
+        [0, 0, 0, 255]
+    } else {
+        [
+            (mp_bg[2] as f32 * mp_alpha).round() as u8,
+            (mp_bg[1] as f32 * mp_alpha).round() as u8,
+            (mp_bg[0] as f32 * mp_alpha).round() as u8,
+            (mp_alpha * 255.0).round() as u8,
+        ]
+    };
+    let half_w = fw * 0.5;
+    let half_h = fh * 0.5;
+    let inner_hw = half_w - fr;
+    let inner_hh = half_h - fr;
     let __m2 = std::time::Instant::now();
     let left = rgn.0.max((ox - 1.0).floor() as i32);
     let right = rgn.2.min((ox + fw + 1.0).ceil() as i32);
     for y in rgn.1..rgn.3 {
-        // Bounded to the damage rect: pixels outside it are neither
-        // upscaled nor damaged, so the previous frame's identical bytes
-        // stay on screen. Only `dmg` is ever written here.
         let ly = y as f32 + 0.5 - oy;
         if ly < -0.5 || ly > fh + 0.5 {
             continue;
         }
-        let qy = (ly - fh / 2.0).abs() - (fh / 2.0 - fr);
+        let qy = (ly - half_h).abs() - inner_hh;
         let row = (y as u32 * w) as usize;
         for x in left..right {
             let lx = x as f32 + 0.5 - ox;
             if lx < -0.5 || lx > fw + 0.5 {
                 continue;
             }
-            // Capsule coverage: the same rounded-rect SDF as
-            // `rounded_rect_alpha`, but the sqrt only runs inside the
-            // four corner squares — a straight edge is a 1 px linear
-            // ramp and the interior is exactly 1.
-            let qx = (lx - fw / 2.0).abs() - (fw / 2.0 - fr);
-            let d = if qx <= 0.0 && qy <= 0.0 {
-                qx.max(qy) - fr
+            let qx = (lx - half_w).abs() - inner_hw;
+            let (a, d) = if qx <= 0.0 && qy <= 0.0 {
+                let d0 = qx.max(qy) - fr;
+                if d0 <= -0.5 { (1.0, d0) } else { ((0.5 - d0).clamp(0.0, 1.0), d0) }
             } else if qx <= 0.0 {
-                qy - fr
+                let d0 = qy - fr;
+                ((0.5 - d0).clamp(0.0, 1.0), d0)
             } else if qy <= 0.0 {
-                qx - fr
+                let d0 = qx - fr;
+                ((0.5 - d0).clamp(0.0, 1.0), d0)
             } else {
-                (qx * qx + qy * qy).sqrt() - fr
+                let d0 = (qx * qx + qy * qy).sqrt() - fr;
+                ((0.5 - d0).clamp(0.0, 1.0), d0)
             };
-            let a = (0.5 - d).clamp(0.0, 1.0);
             if a <= 0.0 {
-                // Outside the capsule the damage rect was already
-                // cleared to transparent black above; nothing to write.
                 continue;
             }
             let i = (row + x as usize) * 4;
-            let mp = design::palette();
-            if mp.is_obsidian {
+            if a >= 1.0 {
+                canvas[i] = solid_bgra[0];
+                canvas[i + 1] = solid_bgra[1];
+                canvas[i + 2] = solid_bgra[2];
+                canvas[i + 3] = solid_bgra[3];
+            } else if mp_obsidian {
                 canvas[i] = 0;
                 canvas[i + 1] = 0;
                 canvas[i + 2] = 0;
                 canvas[i + 3] = (a * 255.0) as u8;
             } else {
-                let ma = a * mp.panel_alpha;
-                canvas[i] = (mp.background[2] as f32 * ma).round() as u8;
-                canvas[i + 1] = (mp.background[1] as f32 * ma).round() as u8;
-                canvas[i + 2] = (mp.background[0] as f32 * ma).round() as u8;
+                let ma = a * mp_alpha;
+                canvas[i] = (mp_bg[2] as f32 * ma).round() as u8;
+                canvas[i + 1] = (mp_bg[1] as f32 * ma).round() as u8;
+                canvas[i + 2] = (mp_bg[0] as f32 * ma).round() as u8;
                 canvas[i + 3] = (ma * 255.0).round() as u8;
             }
             // Fake frost (iter29): blurred wallpaper under the
@@ -4479,8 +4695,8 @@ fn draw_morph_frame(
                 canvas[i + 1] = v;
                 canvas[i + 2] = v;
             }
-            let ao = frame.outgoing_opacity * a;
-            let ai = frame.incoming_opacity * a;
+            let ao = if same_state_resize { 0.0 } else { frame.outgoing_opacity * a };
+            let ai = if same_state_resize { a } else { frame.incoming_opacity * a };
             // Both scratches are stage-sized but laid out at their own
             // panel origins — read them through the live-frame
             // translation computed above. Exception: on pill <-> menu
@@ -4559,7 +4775,7 @@ fn draw_morph_frame(
     // scales in place, at its OWN settled origin — it is never
     // translated into the live capsule. Translating it put the whole
     // 438 px panel on the pill's origin, so mid-collapse the capsule
-    // showed a 227 px slice of the 411 px tile row with the Focus /
+    // showed a 227 px slice of the 411 px tile row with the caffeine8 /
     // Night Light tiles missing and the Wi-Fi ghost shifted +138 px.
     // Drawn after the capsule pass so the capsule's alpha (0 outside
     // it) cannot erase it; the capsule's opaque fill still covers the
@@ -4658,8 +4874,9 @@ fn draw_morph_frame(
     if sh_op > 0.0 {
         let off = NAV_DISC_GAP + NAV_DISC_R;
         let dcy = oy + fh / 2.0;
-        draw_nav_disc_faded(canvas, w, h, ox - off, dcy, -1.0, sh_op);
-        draw_nav_disc_faded(canvas, w, h, ox + fw + off, dcy, 1.0, sh_op);
+        let pop = frame.disc_scale();
+        draw_nav_disc_scaled(canvas, w, h, ox - off, dcy, -1.0, sh_op, pop);
+        draw_nav_disc_scaled(canvas, w, h, ox + fw + off, dcy, 1.0, sh_op, pop);
     }
     // r1d §0: only TrayMenu keeps a visible pill (hang-below origin),
     // so the pill-over redraw is TrayMenu-morph-only now — the cycled
@@ -4718,20 +4935,14 @@ fn draw_morph_frame(
         let to_menu = !to_collapsed;
         let p = frame.progress;
         let clock_text = hhmm();
-        // The expanded endpoint: `to_state` on expand, `from_state`
-        // on collapse. If it is the CC panel, the clock must land on
-        // the panel's own header clock (left-anchored at CC_PAD,
-        // line-box top at 2) rather than §14's generic (0.104, 0.330)
-        // menu anchor — and at the header's T_TITLE size, so the
-        // settled draw takes over with no jump. Other menus have no
-        // endpoint clock, so they keep §14 and the dissolve.
+        // Keep one digit face and a fixed right edge through the clock handoff.
         let expanded_is_cc = if to_menu {
             to_state == IslandState::ControlCenter
         } else {
             from_state == IslandState::ControlCenter
         };
         let px_collapsed = lock_timer::text_px(pill_h());
-        let q = if to_menu { p } else { 1.0 - p };
+        let q = (if to_menu { p } else { 1.0 - p }).clamp(0.0, 1.0);
         let expanded = if to_menu { to_state } else { from_state };
         let px_expanded = (0.181 / 0.77 * expanded.size().1 as f32).min(px_collapsed * 2.4);
         let (cx, cy) = if expanded_is_cc {
@@ -4743,24 +4954,8 @@ fn draw_morph_frame(
         } else {
             (ox + fw * (0.5 - 0.396 * q), oy + fh * (0.5 - 0.17 * q))
         };
-        // iter151: ONE clock face through the flight on a CC
-        // endpoint. The pill's own face is the primary — it starts at
-        // exactly the size the settled pill draws and grows to the
-        // size whose advance matches the CC header's, so the hand-off
-        // to the header face happens at equal width. Before this the
-        // header face (18 px, 41 px of ink) was drawn from the first
-        // frame, so the pill's 13.6 px / 35 px clock popped wider the
-        // instant an expand began and popped back on the last
-        // collapse frame.
-        let hdr_style = design::Style::new(design::T_SUB, design::INK);
-        let hdr_w = design::width(font, &clock_text, hdr_style);
         let pill_face = clock_font().unwrap_or(font);
-        let adv0 = pill_clock_advance(pill_face, &clock_text, px_collapsed);
-        let px_land = if adv0 > 0.0 {
-            (px_collapsed * hdr_w / adv0).min(px_collapsed * 1.6)
-        } else {
-            px_collapsed
-        };
+        let px_land = controlcenter_panel::HEADER_CLOCK_PX;
         let px = if expanded_is_cc {
             px_collapsed + (px_land - px_collapsed) * q.clamp(0.0, 1.0)
         } else if to_menu {
@@ -4793,27 +4988,16 @@ fn draw_morph_frame(
             let win = (px * 6.0).ceil() as u32;
             let wcx = (cx - win as f32 / 2.0).round() as i32;
             let wcy = (cy - win as f32 / 2.0).round() as i32;
-            // r1d §14: land on the destination's own clock. The
-            // settled CC header is design::text in ui_font — no
-            // tracking, INK, line-box top on the header row — so a
-            // clock_font() landing was 6 px wider and ~74 ink darker
-            // than the frame it hands off to. iter151: the header face
-            // is used ONLY on the topped-out frame (q == 1), where the
-            // pill face has already grown to the same advance, so the
-            // typeface change happens at rest at identical width; every
-            // moving frame keeps the pill's face.
-            if expanded_is_cc && q >= 1.0 {
-                let hdr_h = design::line_h(ui_font(), hdr_style);
-                design::text(
-                    canvas,
-                    w,
-                    h,
-                    ui_font(),
-                    &clock_text,
-                    cx - hdr_w / 2.0,
-                    cy - hdr_h / 2.0,
-                    hdr_style,
-                );
+            if q == 0.0 {
+                // Match the resting pill's pixel origin, advance rounding and
+                // ink at the exact handoff, even for odd-sized clock windows.
+                let (pw, ph) = IslandState::Collapsed.size();
+                let (x, y) = panel_origin(IslandState::Collapsed);
+                draw_text_centred_in(canvas, w, h, x as i32, y as i32, pw, ph,
+                    pill_face, &clock_text, px_collapsed, clock_op);
+            } else if expanded_is_cc && q >= 1.0 {
+                design::text_mid_c(canvas, w, h, pill_face, &clock_text, cx, cy,
+                                   controlcenter_panel::header_clock_style(1.0));
             } else {
                 draw_text_centred_in(
                     canvas,
@@ -4869,6 +5053,8 @@ struct Island {
     layer_shell: LayerShell,
     layer: Option<LayerSurface>,
     viewport: Option<WpViewport>,
+    caffeine8: caffeine8::Controller,
+    preferred_scale: u32,
     pool: Option<SlotPool>,
     buffer: Option<smithay_client_toolkit::shm::slot::Buffer>,
     font: &'static fontdue::Font,
@@ -4894,6 +5080,7 @@ struct Island {
     // state pair (content_scale only reaches the Collapsed clock, and
     // that clock is suppressed while it migrates), so a morph draws
     // them once and composites them on every frame.
+    menu_image: menu_render::MenuImage,
     morph_drawn: Option<(IslandState, IslandState)>,
     morph_token: Option<calloop::RegistrationToken>,
     // Morph endpoints (v0.7, S-1): the geometries the running morph
@@ -4910,8 +5097,12 @@ struct Island {
     // state the UnlockOut run finishes into.
     lock_anim: Option<LockAnimRun>,
     lock_anim_token: Option<calloop::RegistrationToken>,
+    preview_timeout: Option<calloop::RegistrationToken>,
     lock_exit_target: IslandState,
     dictation_token: Option<calloop::RegistrationToken>,
+    liquid: liquid::LiquidController,
+    liquid_token: Option<calloop::RegistrationToken>,
+    last_notif_fingerprint: String,
     slot_rects: Vec<Option<(i32, i32, i32, i32)>>,
     // Morph scratch buffers (D7, iter13): reused across intermediate
     // frames instead of heap-allocating two fresh buffers per frame.
@@ -5019,10 +5210,7 @@ struct Island {
     /// did not move — the Leave was caused by a region/state change
     /// under a stationary pointer, not by the user moving off.
     last_pointer_pos: Option<(f64, f64)>,
-    // Wheel-cycle bookkeeping: accumulated sub-notch deltas
-    // (touchpads) + the last step time for the momentum cooldown.
-    wheel_accum: f64,
-    last_wheel_step: Option<std::time::Instant>,
+    wheel: wheel::Wheel,
     // Last BTN_LEFT press position (surface-local logical px) —
     // recorded for the future control-centre hit-testing pass.
     last_click: Option<(f64, f64)>,
@@ -5065,14 +5253,14 @@ fn cycle_step(current: IslandState, dir: i32) -> Option<IslandState> {
 fn cc_live_fingerprint() -> String {
     let d = controlcenter_panel::ControlCenterData::live();
     format!(
-        "{}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{}",
+        "{}|{:?}|{:?}|{}|{:?}|{}|{:?}|{}|{:?}|{}|{:?}|{:?}|{}|{:?}|{:?}|{}",
         d.time_hhmm,
         d.battery_pct,
         d.power_source_text,
         d.wifi_on,
         d.wifi_ssid,
         d.wifi_radio_on,
-        d.focus_on,
+        (d.ready, d.caffeine8.status, d.bluetooth_available, notifications::dnd_enabled()),
         d.bluetooth_on,
         d.bt_devices,
         d.night_light_on,
@@ -5092,7 +5280,10 @@ impl Island {
     /// non-interactive. Restoring re-commits the normal stage size and lets
     /// the next draw/input-region update put it back in place.
     fn sync_fullscreen_visibility(&mut self) {
-        let hidden = fullscreen_active();
+        let suppress = self.state == IslandState::Dictation
+            || self.state == IslandState::Notifications
+            || self.liquid.should_override_fullscreen();
+        let hidden = fullscreen_active() && !suppress;
         if hidden == self.hidden_for_fullscreen {
             return;
         }
@@ -5113,7 +5304,7 @@ impl Island {
         }
         layer.set_margin(stage_margin_top(), 0, 0, 0);
         layer.set_exclusive_zone(pill_strip_px());
-        layer.set_size(STAGE_W, STAGE_H);
+        layer.set_size(STAGE_W, stage_height());
         surface.commit();
         self.update_input_region();
         self.redraw_wanted = true;
@@ -5158,19 +5349,9 @@ impl Island {
     }
 
 
-    /// One-shot CC entry repaint (iter89): redraw ~250 ms after entry
-    /// so the first frame after open is a live read, not the
-    /// video-defaults seed frame (see controlcenter_panel.rs
-    /// `ControlCenterData::live()` note). Mirrors
-    /// `arm_clipboard_entry_timer` but single-shot: the CC refresher
-    /// polls every 5 s from daemon start, so the cache is warm except
-    /// on the first open after a restart, where one redraw 250 ms in
-    /// covers the poll landing.
-    /// iter91 B1: this one-shot only fixes the FIRST frame — it fires
-    /// mid-morph and never again, so it cannot keep the panel live;
-    /// steady-state freshness now comes from the fingerprint check in
-    /// the 1 s backdrop-watch timer (see there).
+    /// Start the hardware read at entry so it overlaps the opening spring.
     fn arm_cc_entry_timer(&self) {
+        controlcenter_panel::refresh_if_due();
         let handle = self.loop_handle.clone();
         let _ = handle.insert_source(
             Timer::from_duration(Duration::from_millis(250)),
@@ -5229,8 +5410,30 @@ impl Island {
     /// Instant state switch (the pre-morph behaviour): set the state,
     /// resize the layer surface. Used for same-geometry
     /// switches and for the morph snap-to-end paths.
+    fn mark_slots_dirty(&mut self, r: (i32, i32, i32, i32)) {
+        let r = (r.0 - 2, r.1 - 2, r.2 + 2, r.3 + 2);
+        self.last_rect = Some(match self.last_rect {
+            Some(prev) => union_rect(prev, r),
+            None => r,
+        });
+        for slot_r in &mut self.slot_rects {
+            *slot_r = Some(match *slot_r {
+                Some(prev) => union_rect(prev, r),
+                None => r,
+            });
+        }
+    }
+
     fn apply_state_instant(&mut self, new_state: IslandState) {
         let prev = self.state;
+        if new_state != IslandState::Collapsed && self.liquid.is_active() {
+            if let Some(tok) = self.liquid_token.take() {
+                let _ = self.loop_handle.remove(tok);
+            }
+            if let Some(old_r) = self.liquid.retire_for_state_change(true) {
+                self.mark_slots_dirty(old_r);
+            }
+        }
         self.state = new_state;
         if new_state != IslandState::ControlCenter || prev != IslandState::ControlCenter {
             controlcenter_panel::cc_bt_submenu_set(false);
@@ -5247,6 +5450,9 @@ impl Island {
         if new_state == IslandState::Launcher && prev != IslandState::Launcher {
             // Fresh launcher = fresh search (the panel owns LIVE).
             launcher_panel::live_reset();
+        }
+        if new_state == IslandState::Notifications && prev != IslandState::Notifications {
+            notifications::mark_all_read();
         }
         if new_state == IslandState::Clipboard && prev != IslandState::Clipboard {
             // Fresh clipboard = fresh search + fresh history (the
@@ -5288,7 +5494,7 @@ impl Island {
             // Re-asserting the stage size is a harmless no-op once the
             // surface is already stage-sized.
             if new_state != IslandState::Lockscreen {
-                layer.set_size(STAGE_W, STAGE_H);
+                layer.set_size(STAGE_W, stage_height());
             }
             layer.wl_surface().commit();
         }
@@ -5301,7 +5507,9 @@ impl Island {
         if MENU_CYCLE.contains(&self.state)
             && !matches!(self.state, IslandState::Launcher | IslandState::Clipboard)
         {
-            self.menu_close_at = Some(std::time::Instant::now() + Duration::from_secs(12));
+            let seconds = cfg().menu_dwell_sec;
+            self.menu_close_at = (seconds > 0).then(||
+                std::time::Instant::now() + Duration::from_secs(seconds));
         }
     }
 
@@ -5313,6 +5521,10 @@ impl Island {
     /// deliberately no parallel pointer-only path.
     fn request_state(&mut self, target: IslandState) {
         self.last_state_change_at = std::time::Instant::now();
+        if MENU_CYCLE.contains(&target) && self.state != target {
+            // Switching or scrolling cancels the previous click's dwell.
+            self.menu_close_at = None;
+        }
         if !MENU_CYCLE.contains(&target) {
             self.menu_close_at = None;
         }
@@ -5334,6 +5546,7 @@ impl Island {
         if let Some(layer) = &self.layer {
             let mode = if MENU_CYCLE.contains(&self.state)
                 || self.state == IslandState::TrayMenu
+                || self.state == IslandState::Notifications
             {
                 KeyboardInteractivity::Exclusive
             } else {
@@ -5353,74 +5566,20 @@ impl Island {
         }
     }
 
-    /// Mouse wheel over the island (PointerEventKind::Axis, vertical):
-    /// cycle one menu per notch — EXCEPT in the Launcher, where the
-    /// wheel scrolls the app list instead (iter86: one row per notch;
-    /// the window follows the selection, so the highlight stays
-    /// visible — see selection.rs; iter112: at the clamped list edge
-    /// the notch cycles menus instead, so the wheel can leave the
-    /// Launcher). Discrete steps are taken at face
-    /// value; continuous (touchpad) deltas accumulate, 15.0 units =
-    /// one step (the wlroots convention for one classic notch). A
-    /// 150 ms cooldown after each step swallows momentum noise, and
-    /// at most one step fires per pointer frame. Gated by the
-    /// scroll_cycle config key and by being in a menu state at all.
     fn on_wheel(&mut self, vertical: AxisScroll) {
-        if !cfg().scroll_cycle {
-            return;
-        }
-        if !MENU_CYCLE.contains(&self.state) {
-            return;
-        }
-        let delta = if vertical.discrete != 0 {
-            vertical.discrete as f64
-        } else {
-            vertical.absolute / 15.0
-        };
-        if delta == 0.0 {
-            return;
-        }
-        self.wheel_accum += delta;
-        if self.wheel_accum.abs() < 1.0 {
-            return;
-        }
-        let now = std::time::Instant::now();
-        if let Some(last) = self.last_wheel_step {
-            if now.duration_since(last) < WHEEL_COOLDOWN {
-                return; // momentum: keep the accumulation, step later
-            }
-        }
-        let dir = if self.wheel_accum > 0.0 { 1 } else { -1 };
-        self.wheel_accum -= dir as f64;
-        self.last_wheel_step = Some(now);
-        // Iter86: in the Launcher the wheel scrolls the app list
-        // (one row per notch), it does NOT cycle menus — wheeling
-        // used to leave the Launcher for the next menu. Menu cycling
-        // is still Left/Right and the nav discs (press_key).
-        // Iter112: at the clamped list edge the notch used to be
-        // swallowed silently (live_move_selection clamped and
-        // returned ()), so the wheel could enter the Launcher and
-        // never leave it again by wheel — iter110 up2 was a
-        // byte-identical no-op (selection 0, up clamps to 0). At
-        // the edge, fall through to menu cycling instead, so
-        // wheel-up on the top row returns to Music and wheel-down
-        // on the last row advances to ControlCenter.
-        if self.state == IslandState::Launcher
-            && launcher_panel::live_move_selection(dir)
+        if !cfg().scroll_cycle || !MENU_CYCLE.contains(&self.state) { return; }
+        let dir = self.wheel.step(vertical, std::time::Instant::now());
+        if dir == 0 { return; }
+        // A continuing flick through the launcher keeps cycling. A new
+        // gesture on the settled app list still scrolls its rows.
+        if self.state == IslandState::Launcher && self.morph.is_none()
+            && launcher_panel::live_move_selection(dir.signum())
         {
-            eprintln!(
-                "dynamite-rust: DBG wheel dir={:+} from=Launcher target=list",
-                dir
-            );
             self.draw_if_ready();
             return;
         }
-        eprintln!(
-            "dynamite-rust: DBG wheel dir={:+} from={:?} target={:?}",
-            dir,
-            self.state,
-            cycle_step(self.state, dir)
-        );
+        let dir = dir % MENU_CYCLE.len() as i32;
+        if dir == 0 { return; }
         self.cycle_menu(dir);
     }
 
@@ -5523,6 +5682,66 @@ impl Island {
     /// event-driven only — no polling was added).
     /// Iter39 a10: Up/Down move the selection (clamped, window
     /// follows — see selection.rs); Enter launches the selected row.
+    /// Smoothly spring-morph the Launcher panel height whenever a query edit
+    /// changes the visible result count (e.g. typing 'w' shrinks cleanly to 3 rows).
+    fn sync_launcher_height(&mut self) {
+        let new_h = launcher_panel::live_panel_height() as f32;
+        let now = std::time::Instant::now();
+        let (cur_w, cur_h, cur_r) = match &self.morph {
+            Some(m) => {
+                let f = m.frame_at(now);
+                (f.width, f.height, f.radius)
+            }
+            None => (
+                launcher_panel::PANEL_W as f32,
+                self.morph_to_geom.height.max(launcher_panel::height_for_count(0) as f32),
+                launcher_panel::PANEL_RADIUS,
+            ),
+        };
+        if (new_h - cur_h).abs() < 0.5 && self.morph.is_none() {
+            self.draw_if_ready();
+            return;
+        }
+        let from = morph::Geometry::new(cur_w, cur_h, cur_r);
+        let target = morph::Geometry::new(
+            launcher_panel::PANEL_W as f32,
+            new_h,
+            launcher_panel::PANEL_RADIUS,
+        );
+        self.morph_from_state = IslandState::Launcher;
+        self.morph_from_geom = from;
+        self.morph_to_geom = target;
+        self.morph_drawn = None; // always redraw live filtered rows inside capsule
+        self.morph = Some(morph::Morph::new_at(
+            from,
+            target,
+            Duration::from_millis(240),
+            morph::Easing::Spring { zeta: 0.64, omega: 34.0 },
+            now,
+        ));
+        if let Some(tok) = self.morph_token.take() {
+            let _ = self.loop_handle.remove(tok);
+        }
+        if let Ok(tok) = self.loop_handle.insert_source(
+            Timer::from_duration(Duration::from_millis(16)),
+            |_, _, state: &mut Island| {
+                if state.morph.is_none() {
+                    state.morph_token = None;
+                    TimeoutAction::Drop
+                } else {
+                    let t0 = std::time::Instant::now();
+                    state.draw_if_ready();
+                    let spent = t0.elapsed();
+                    let next = Duration::from_millis(16).saturating_sub(spent).max(Duration::from_millis(2));
+                    TimeoutAction::ToDuration(next)
+                }
+            },
+        ) {
+            self.morph_token = Some(tok);
+        }
+        self.draw_if_ready();
+    }
+
     fn on_launcher_key(&mut self, event: KeyEvent) {
         if self.state != IslandState::Launcher {
             return;
@@ -5549,7 +5768,7 @@ impl Island {
         }
         if sym == Keysym::BackSpace {
             launcher_panel::live_backspace();
-            self.draw_if_ready();
+            self.sync_launcher_height();
             return;
         }
         if let Some(text) = &event.utf8 {
@@ -5566,7 +5785,7 @@ impl Island {
                 }
                 "\u{7f}" | "\u{8}" => {
                     launcher_panel::live_backspace();
-                    self.draw_if_ready();
+                    self.sync_launcher_height();
                     return;
                 }
                 _ => {}
@@ -5574,7 +5793,7 @@ impl Island {
             let printable: String = text.chars().filter(|c| !c.is_control()).collect();
             if !printable.is_empty() {
                 launcher_panel::live_push_text(&printable);
-                self.draw_if_ready();
+                self.sync_launcher_height();
             }
         }
     }
@@ -6007,6 +6226,9 @@ impl Island {
         if self.state != IslandState::Lockscreen {
             return;
         }
+        if let Some(timer) = self.preview_timeout.take() {
+            loop_handle.remove(timer);
+        }
         // Witness line for the stress harness (same contract as
         // enter_lockscreen): the unlock-out animation is not a geometry
         // morph, but it does change the top-level state. Logged before
@@ -6085,6 +6307,9 @@ impl Island {
         new_state: IslandState,
     ) {
         // Same-state command while a morph is running: snap to the end.
+        if new_state == self.state && MENU_CYCLE.contains(&new_state) && self.morph.is_some() {
+            return;
+        }
         if new_state == self.state && self.morph.is_some() {
             self.morph = None;
             if let Some(tok) = self.morph_token.take() {
@@ -6094,13 +6319,33 @@ impl Island {
             self.draw_if_ready();
             return;
         }
+        // Unified capsule handoff: if any liquid mode (Power / HUD / Notif / Media)
+        // currently owns the top pill, capture its live geometry as the morph start
+        // and mark EVERY ring-buffer slot dirty so zero ghost pixels can ever remain.
+        let liquid_handoff_geom = if self.state == IslandState::Collapsed
+            && self.morph.is_none()
+            && self.liquid.is_active()
+        {
+            let g = self.liquid.current_geom();
+            if let Some(tok) = self.liquid_token.take() {
+                let _ = loop_handle.remove(tok);
+            }
+            if let Some(old_r) = self.liquid.retire_for_state_change(true) {
+                self.mark_slots_dirty(old_r);
+            }
+            Some(morph::Geometry::new(g.0, g.1, g.2))
+        } else {
+            None
+        };
         let from_geom = match &self.morph {
             Some(m) => {
                 let f = m.frame_at(std::time::Instant::now());
                 morph::Geometry::new(f.width, f.height, f.radius)
             }
             None => {
-                if self.state == IslandState::Dictation {
+                if let Some(g) = liquid_handoff_geom {
+                    g
+                } else if self.state == IslandState::Dictation {
                     let status = *DICTATION_STATUS.lock().unwrap();
                     let prev = *DICTATION_PREV_STATUS.lock().unwrap();
                     let at = *DICTATION_STATUS_AT.lock().unwrap();
@@ -6118,6 +6363,12 @@ impl Island {
                 }
             }
         };
+        if new_state == IslandState::Notifications && self.state != IslandState::Notifications {
+            notifications::mark_all_read();
+        }
+        if new_state == IslandState::Launcher && self.state != IslandState::Launcher {
+            launcher_panel::live_reset();
+        }
         let (tw, th) = new_state.size();
         let to_geom = morph::Geometry::new(tw as f32, th as f32, new_state.radius());
         if from_geom == to_geom || cfg().anim_ms == 0 {
@@ -6188,7 +6439,9 @@ impl Island {
             // on its next tick (fingerprint reset; see the timer).
             self.last_music_fingerprint = None;
         }
-        self.sync_keyboard_interactivity();
+        if !MENU_CYCLE.contains(&self.morph_from_state) || !MENU_CYCLE.contains(&new_state) {
+            self.sync_keyboard_interactivity();
+        }
         self.morph_from_geom = from_geom;
         self.morph_to_geom = to_geom;
         // D7 (review-morph-iter10, iter13): restart through the TESTED
@@ -6205,69 +6458,57 @@ impl Island {
         // exactly like the fresh path below; the frame itself still
         // comes from the running morph (no jump).
         let now = std::time::Instant::now();
+        let cycling = MENU_CYCLE.contains(&self.morph_from_state) && MENU_CYCLE.contains(&new_state);
+        let motion = cfg();
+        // anim_ms is the user's speed control; 160 ms is the calibrated
+        // default. motion_energy adjusts spring damping without changing
+        // geometry or introducing a fixed per-frame allocation.
+        let time_scale = (motion.anim_ms as f32 / 160.0).clamp(0.2, 5.0);
+        let energy = motion.motion_energy as f32;
+        let zeta = |base: f32| (base + (50.0 - energy) * 0.0012).clamp(0.42, 1.08);
         self.morph = Some(match &self.morph {
+            _ if cycling => {
+                // Retarget from the sampled capsule. Interrupted menu
+                // switches stay quick and remain interruptible at any point.
+                let base_ms = if self.morph.is_some() { 125.0 } else { 165.0 };
+                let ms = (base_ms * time_scale).clamp(45.0, 650.0);
+                morph::Morph::new_at(from_geom, to_geom, Duration::from_millis(ms.round() as u64),
+                    morph::Easing::Spring { zeta: zeta(0.62), omega: 7_700.0 / ms }, now)
+            }
             Some(m) => {
                 let frame = m.frame_at(now);
-                let from_current = morph::Geometry::new(
-                    frame.width,
-                    frame.height,
-                    frame.radius,
-                );
-                // r1d §2: EaseOutQuad both directions — the
-                // 60-fps reference fit (MSE 0.00259 vs cubic
-                // 0.01201), with the settle overshoot carried by
-                // the morph itself, never by the easing.
-                let easing = morph::Easing::EaseOutQuad;
-                morph::Morph::new_at(
-                    from_current,
-                    to_geom,
-                    m.duration(),
-                    easing,
-                    now,
-                )
+                let from_current = morph::Geometry::new(frame.width, frame.height, frame.radius);
+                let shrinking = to_geom.width * to_geom.height < from_current.width * from_current.height;
+                let easing = if shrinking {
+                    morph::Easing::Spring { zeta: zeta(0.72), omega: 38.0 / time_scale }
+                } else {
+                    morph::Easing::Spring { zeta: zeta(0.55), omega: 32.0 / time_scale }
+                };
+                let dur_ms = (if shrinking { 215.0 } else { 280.0 } * time_scale).clamp(55.0, 900.0);
+                morph::Morph::new_at(from_current, to_geom,
+                    Duration::from_millis(dur_ms.round() as u64), easing, now)
             }
             None => {
-                // Duration from config (anim_ms, default 160 —
-                // interaction-spec §2: view morphs measure
-                // 130-230 ms, not the old 400). Easing is
-                // EaseOutCubic in BOTH directions (iter33): the old
-                // EaseOutBack expand overshot ~10% past the target,
-                // and the overshoot strip rendered as a one-frame
-                // pure-black slab (burst frame 03, iter32 pixel
-                // critic §4) — the capsule loop composites the
-                // settled scratches over the frost base, and outside
-                // the settled panel both scratches are transparent
-                // black (RGB 0), so the max() composite overwrote
-                // the frost with 0. The overshoot also swallowed
-                // the settled nav discs into the capsule. Cubic
-                // keeps the capsule inside the settled rect at
-                // every frame, so neither can happen; the
-                // composite below is ALSO fixed to a proper
-                // alpha-over, so an unfilled strip is impossible
-                // even if an overshoot ever returns.
-                // r1d §2: EaseOutQuad + MORPH_DURATION_MS (233:
-                // the 14-pose/233 ms reference measurement; the
-                // ~1% settle overshoot lives in the morph's settle
-                // tail, sized for in draw_if_ready's damage rect).
-                let easing = morph::Easing::EaseOutQuad;
-                // Duration follows distance: a pill swelling into the
-                // power menu should not take as long as a 1008 px
-                // wallpaper panel unfolding. Logarithmic on area ratio,
-                // 150 ms floor / 250 ms ceiling — long transitions read
-                // as lag, uniform ones read as canned.
+                // Vary settling time with the change in panel area.
                 let area = |g: &morph::Geometry| (g.width * g.height).max(1.0);
                 let ratio = area(&to_geom) / area(&from_geom);
+                let shrinking = ratio < 1.0;
                 let travel = ratio.ln().abs().min(5.5);
-                let weight = if ratio < 1.0 { 0.045 } else { 0.095 };
-                let ms = (cfg().anim_ms as f32 * (1.0 + weight * travel)).min(1000.0);
-                morph::Morph::new(
-                    from_geom,
-                    to_geom,
-                    Duration::from_millis(ms.round() as u64),
-                    easing,
-                )
+                let easing = if shrinking {
+                    morph::Easing::Spring { zeta: zeta(0.72), omega: 38.0 / time_scale }
+                } else {
+                    morph::Easing::Spring { zeta: zeta(0.55), omega: 32.0 / time_scale }
+                };
+                let base_ms = if shrinking { 190.0 } else { 246.0 };
+                let ms = ((base_ms + travel * if shrinking { 8.0 } else { 14.0 }) * time_scale)
+                    .clamp(55.0, 950.0);
+                morph::Morph::new(from_geom, to_geom,
+                    Duration::from_millis(ms.round() as u64), easing)
             }
         });
+        // Keep the running frame clock when another flick arrives. Drawing
+        // synchronously on every input otherwise starves the input queue.
+        if cycling && self.morph_token.is_some() { return; }
         if let Some(tok) = self.morph_token.take() {
             let _ = loop_handle.remove(tok);
         }
@@ -6278,8 +6519,11 @@ impl Island {
                     state.morph_token = None;
                     TimeoutAction::Drop
                 } else {
+                    let t0 = std::time::Instant::now();
                     state.draw_if_ready();
-                    TimeoutAction::ToDuration(Duration::from_millis(16))
+                    let spent = t0.elapsed();
+                    let next = Duration::from_millis(16).saturating_sub(spent).max(Duration::from_millis(2));
+                    TimeoutAction::ToDuration(next)
                 }
             },
         ) {
@@ -6377,7 +6621,13 @@ impl Island {
                 let oy = morph_capsule_oy(self.morph_from_state, self.state, f.progress);
                 (ox, oy, f.width, f.height)
             }
-            None => panel_rect_stage(self.state),
+            None => {
+                if self.state == IslandState::Collapsed && self.liquid.is_active() {
+                    self.liquid.current_rect_f32()
+                } else {
+                    panel_rect_stage(self.state)
+                }
+            },
         }
     }
 
@@ -6433,11 +6683,24 @@ impl Island {
         region.add(cap_x, cap_y, cap_w, cap_h);
         let include_tray = self.want_tray_region();
         self.tray_region_expanded = include_tray;
+        // Active liquid overlay rect (Notification banner / Media pill / HUD).
+        if self.state == IslandState::Collapsed && self.morph.is_none() && self.liquid.is_active() {
+            let (lx, ly, lw, lh) = self.liquid.current_rect_f32();
+            region.add(lx.floor() as i32, ly.floor() as i32, lw.ceil().max(1.0) as i32, lh.ceil().max(1.0) as i32);
+        }
         // Target panel rect + discs + bridges (settled geometry).
         Self::add_panel_region(&region, self.state, include_tray);
-        // While morphing, the FROM panel/discs too (connectivity).
-        if self.morph.is_some() {
+        // Keep the live discs reachable between the two endpoints. Retire
+        // the previous panel on the last frame so it cannot intercept clicks.
+        if self.morph.as_ref().is_some_and(|m| !m.is_done(std::time::Instant::now())) {
             Self::add_panel_region(&region, self.morph_from_state, include_tray);
+            if MENU_CYCLE.contains(&self.state) {
+                let extent = (NAV_DISC_GAP + 2.0 * NAV_DISC_R).ceil() as i32;
+                let radius = NAV_DISC_R.ceil() as i32;
+                let top = cap_y + cap_h / 2 - radius;
+                region.add(cap_x - extent, top, extent, 2 * radius);
+                region.add(cap_x + cap_w, top, extent, 2 * radius);
+            }
         }
         surface.set_input_region(Some(&region));
         region.destroy();
@@ -6455,15 +6718,14 @@ impl Island {
             }
         }
         if MENU_CYCLE.contains(&state) || state == IslandState::TrayMenu {
-            // iter30 a3c: the pill stays visible above the panel — its
-            // rect plus the 8 px pill<->panel bridge belong to the
-            // menu's input region (pointer travel pill <-> panel must
-            // not fire Leave; clicks are decided by classify_press).
-            // iter108: TrayMenu gets the pill rect too, but no nav
-            // discs (it is not a cycled menu).
+            // Only TrayMenu hangs below the pill. Cycled menus share its
+            // top edge, so a bridge there would have a negative height.
             let (px, py, ppw, pph) = panel_rect_stage(IslandState::Collapsed);
             region.add(px as i32, py as i32, ppw as i32, pph as i32);
-            region.add(px as i32, (py + pph) as i32, ppw as i32, (oy - (py + pph)) as i32);
+            let bridge = (oy - (py + pph)) as i32;
+            if bridge > 0 {
+                region.add(px as i32, (py + pph) as i32, ppw as i32, bridge);
+            }
         }
         if MENU_CYCLE.contains(&state) {
             let ((lx, ly), (rx, ry)) = nav_disc_centres(state);
@@ -6485,6 +6747,131 @@ impl Island {
     /// Frame callbacks only gate back-pressure in this app, so the
     /// animation needs its own one-shot timer chain (same shape as the
     /// morph chain): draw, re-arm while unsettled, drop when settled.
+    fn drain_liquid_events(&mut self) {
+        let events = notifications::take_pending_events();
+
+        if events.is_empty() {
+            return;
+        }
+        let mut need_draw = false;
+        let mut need_liquid_timer = false;
+        for ev in events {
+            match ev {
+                notifications::LiquidEvent::Hud(hud) => {
+                    // Always keep ControlCenter sliders synced in real time on key adjustments.
+                    match &hud {
+                        notifications::HudEvent::Brightness { pct } => {
+                            controlcenter_panel::cache_set_display((*pct / 100.0).clamp(0.0, 1.0));
+                            self.last_cc_fingerprint = None;
+                        }
+                        notifications::HudEvent::Volume { pct, .. } => {
+                            controlcenter_panel::cache_set_sound((*pct / 100.0).clamp(0.0, 1.0));
+                            self.last_cc_fingerprint = None;
+                        }
+                        notifications::HudEvent::Power { .. } => {
+                            self.last_cc_fingerprint = None;
+                        }
+                        _ => {}
+                    }
+                    // Never clobber active Dictation, Lockscreen, or an open menu;
+                    // show the liquid pill when collapsed (or over Notifications on AC plug).
+                    if self.state == IslandState::Collapsed && self.morph.is_none() {
+                        let c = cfg();
+                        self.liquid.sync_base_geom(
+                            c.collapsed_width as f32,
+                            c.bar_height as f32,
+                            STAGE_W as f32,
+                            STAGE_PAD_TOP,
+                        );
+                        self.liquid.show_hud(hud);
+                        need_liquid_timer = true;
+                        need_draw = true;
+                    } else if self.state == IslandState::ControlCenter {
+                        need_draw = true;
+                    }
+                }
+                notifications::LiquidEvent::Notify(entry) => {
+                    if self.state == IslandState::Notifications {
+                        notifications::mark_all_read();
+                        self.apply_state_instant(IslandState::Notifications);
+                        need_draw = true;
+                    } else if self.state == IslandState::Collapsed && self.morph.is_none() {
+                        let c = cfg();
+                        self.liquid.sync_base_geom(
+                            c.collapsed_width as f32,
+                            c.bar_height as f32,
+                            STAGE_W as f32,
+                            STAGE_PAD_TOP,
+                        );
+                        self.liquid.show_notification(entry);
+                        need_liquid_timer = true;
+                        need_draw = true;
+                    } else {
+                        // Queue cleanly behind Dictation / open menu / active morph;
+                        // pops smoothly the moment the island settles back to Collapsed.
+                        notifications::enqueue_banner_id(entry.id);
+                        self.last_cc_fingerprint = None;
+                    }
+                }
+                notifications::LiquidEvent::Close(id) => {
+                    self.liquid.close_notification_if_id(id);
+                    if self.state == IslandState::Notifications {
+                        need_draw = true;
+                    } else {
+                        need_liquid_timer = true;
+                        need_draw = true;
+                    }
+                }
+            }
+        }
+        if need_draw {
+            if self.state == IslandState::Notifications {
+                self.apply_state_instant(IslandState::Notifications);
+            }
+            self.sync_fullscreen_visibility();
+            if need_liquid_timer {
+                self.frame_pending = None;
+                self.kick_liquid_anim();
+            }
+            self.draw_if_ready();
+        }
+    }
+
+    fn kick_liquid_anim(&mut self) {
+        if self.liquid_token.is_some() {
+            return;
+        }
+        let lh = self.loop_handle.clone();
+        match lh.insert_source(
+            Timer::from_duration(Duration::from_millis(16)),
+            |_, _, state: &mut Island| {
+                let now = std::time::Instant::now();
+                if state.state != IslandState::Collapsed {
+                    state.liquid_token = None;
+                    return TimeoutAction::Drop;
+                }
+                let settled_idle = state.liquid.tick(now);
+
+                if settled_idle {
+                    if let Some(old_r) = state.liquid.last_damage_rect() {
+                        state.mark_slots_dirty(old_r);
+                    }
+                }
+                state.sync_fullscreen_visibility();
+                state.draw_if_ready();
+                if settled_idle || !state.liquid.needs_tick() {
+                    state.liquid_token = None;
+                    TimeoutAction::Drop
+                } else {
+                    TimeoutAction::ToDuration(Duration::from_millis(16))
+                }
+            },
+        ) {
+            Ok(tok) => self.liquid_token = Some(tok),
+            Err(e) => eprintln!("dynamite-rust: liquid timer failed: {e:?}"),
+        }
+    }
+
     fn kick_ws_anim(&mut self) {
         if self.ws_token.is_some() {
             return;
@@ -6530,8 +6917,9 @@ impl Island {
         // intermediate frames) whenever a live-repaint commit had just
         // landed. 34 ms = two 16 ms ticks.
         if let Some(at) = self.frame_pending {
-            if self.morph.is_none()
-                && self.state != IslandState::Dictation
+            if self.state != IslandState::Dictation
+                && !(self.morph.is_some() && at.elapsed() >= Duration::from_millis(12))
+                && !(self.liquid.is_active() && at.elapsed() >= std::time::Duration::from_millis(12))
                 && at.elapsed() < std::time::Duration::from_millis(34)
             {
                 self.redraw_wanted = true;
@@ -6543,11 +6931,11 @@ impl Island {
         // running — its pill-flanking strips are covered by the
         // growing capsule mid-morph, so captures taken then are
         // discarded by the probe thread.
-        let morphing = self
-            .morph
-            .as_ref()
-            .map(|m| !m.is_done(std::time::Instant::now()))
-            .unwrap_or(false);
+        // Choose the buffer scale and paint from the same sample. A spring
+        // ending between two samples could otherwise leave a 1x final image.
+        let morph_frame = self.morph.as_ref().map(|m| m.frame_at(std::time::Instant::now()));
+        let frame_running = morph_frame.is_some_and(|f| !f.done);
+        let morphing = frame_running;
         wallpaper_blur::set_morphing(morphing);
         // iter101 (Option 2): tell the backdrop probe whether a menu
         // panel is open — the clean live frame is only captured while
@@ -6558,7 +6946,7 @@ impl Island {
         self.update_input_region();
         let Some(layer) = &self.layer else { return };
         let preview = self.state == IslandState::Lockscreen && self.viewport.is_some();
-        if self.state != IslandState::Lockscreen && self.configured_size != (STAGE_W, STAGE_H) {
+        if self.state != IslandState::Lockscreen && self.configured_size != (STAGE_W, stage_height()) {
             return;
         }
         let (w, h) = if preview { preview_size(self.configured_size) } else { self.configured_size };
@@ -6595,8 +6983,8 @@ impl Island {
                 None => lockscreen::LockAnim::locked_hold(h),
             };
             lockscreen::LockscreenData {
-                time_hhmm: hhmm(),
-                date_line: None,
+                time_hhmm: lock_time(),
+                date_line: Some(lock_date()),
                 dots: self.lock_dots,
                 wrong_password: self.lock_wrong,
                 anim,
@@ -6609,7 +6997,10 @@ impl Island {
                 || (self.morph_from_state == IslandState::Dictation
                     && self.state == IslandState::Collapsed));
         // iter108: the shm buffer is RENDER_SCALE x the logical size.
-        let render_scale = if (!morphing
+        let native_menu = (MENU_CYCLE.contains(&self.state)
+            && (!morphing || MENU_CYCLE.contains(&self.morph_from_state)))
+            || (!morphing && self.state == IslandState::Notifications);
+        let render_scale = if native_menu || (!morphing
             && matches!(
                 self.state,
                 IslandState::Collapsed | IslandState::Dictation | IslandState::TrayMenu
@@ -6620,7 +7011,12 @@ impl Island {
         } else {
             1
         };
-        let (bw, bh) = (w * render_scale, h * render_scale);
+        // Wayland fractional scale is expressed in 120ths. At 150% use
+        // 1764x954 directly instead of resampling a 2352x1272 buffer.
+        let scale = if native_menu && self.viewport.is_some() {
+            match self.preferred_scale { 120 => 1.0, 180 => 1.5, _ => RENDER_SCALE as f32 }
+        } else { render_scale as f32 };
+        let (bw, bh) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
         // F-A: exactly two pinned slots, recreated only when the
         // surface size changes (lockscreen <-> stage). Never grow.
         let needed = (bw * bh * 4) as usize;
@@ -6637,11 +7033,14 @@ impl Island {
             self.pool = None;
             self.slots.clear();
             self.slot_rects.clear();
-            self.last_rect = None;
+            // Keep the last submitted bounds for compositor damage across scale changes.
             // Fresh slots are zero-filled memfds: outside the damage
             // rect the buffer is transparent, which is exactly what the
             // compositor shows for an undamaged area. No full-frame
             // damage (and no 12 MB of resident slots) is needed.
+            if std::env::var_os("DYN_PROF").is_some() {
+                eprintln!("BUFFER {bw}x{bh} scale={scale}");
+            }
             if let Ok(mut fresh) = SlotPool::new(needed * SLOT_RING, &self.shm) {
                 for _ in 0..SLOT_RING {
                     match fresh.new_slot(needed) {
@@ -6677,11 +7076,6 @@ impl Island {
         };
         self.slot_rr = (si + 1) % n;
         let slot = self.slots[si].clone();
-        let morph_frame = self
-            .morph
-            .as_ref()
-            .map(|m| m.frame_at(std::time::Instant::now()));
-        let frame_running = morph_frame.map(|f| !f.done).unwrap_or(false);
         // Workspace-disc reveal: only while the pointer rests on the
         // collapsed pill / tray row, and never mid-morph (the morph
         // frames draw the pill themselves).
@@ -6742,7 +7136,12 @@ impl Island {
         // turned the 62-105 ms full-stage upscale into a sub-5 ms
         // region upscale, which is what made a 160 ms morph present
         // 2-3 poses instead of ~10.
-        let mut rect = if self.state == IslandState::Lockscreen {
+        let mut rect = if native_menu && frame_running {
+            let f = morph_frame.as_ref().unwrap();
+            let x = (w as f32 - f.width) * 0.5;
+            ((x - 52.0).floor() as i32, 0, (w as f32 - x + 52.0).ceil() as i32,
+                (STAGE_PAD_TOP + f.height + 20.0).ceil() as i32)
+        } else if self.state == IslandState::Lockscreen {
             full
         } else if frame_running {
             // r1d §2: the settle tail swells growing dims ~1.1%
@@ -6758,20 +7157,30 @@ impl Island {
                 let (tw, th) = self.state.size();
                 tw > fw || th > fh
             };
-            if growing {
-                let ow = morph::W_OVERSHOOT
-                    .mul_add(
-                        self.morph_to_geom.width.max(self.morph_from_geom.width),
-                        2.0,
-                    )
-                    .ceil() as i32;
-                let oh = morph::H_OVERSHOOT
-                    .mul_add(
-                        self.morph_to_geom.height.max(self.morph_from_geom.height),
-                        2.0,
-                    )
-                    .ceil() as i32;
-                r = (r.0 - ow, r.1 - oh, r.2 + 2 * ow, r.3 + 2 * oh);
+            // Generously cover elastic spring overshoot so bounce never clips or ghosts.
+            let dw = (self.morph_to_geom.width - self.morph_from_geom.width).abs();
+            let dh = (self.morph_to_geom.height - self.morph_from_geom.height).abs();
+            let ow = (dw * 0.16 + 14.0).ceil() as i32;
+            let oh = (dh * 0.16 + 14.0).ceil() as i32;
+            let mhw = self.morph_from_geom.width.max(self.morph_to_geom.width) * 0.5;
+            let mh = self.morph_from_geom.height.max(self.morph_to_geom.height);
+            let mrect = (
+                ((STAGE_W as f32 * 0.5 - mhw).floor() as i32) - 10,
+                (STAGE_PAD_TOP as i32 - 6).max(0),
+                ((STAGE_W as f32 * 0.5 + mhw).ceil() as i32) + 10,
+                (STAGE_PAD_TOP + mh).ceil() as i32 + 12,
+            );
+            r = union_rect(r, mrect);
+            r = (r.0 - ow, r.1 - oh, r.2 + 2 * ow, r.3 + 2 * oh);
+            if self.state == IslandState::Launcher || self.morph_from_state == IslandState::Launcher {
+                let (lox, loy) = panel_origin(IslandState::Launcher);
+                let lfull = (
+                    lox as i32 - ow - 24,
+                    (loy as i32 - oh - 24).max(0),
+                    (lox + launcher_panel::PANEL_W as f32) as i32 + ow + 24,
+                    (loy + launcher_panel::PANEL_H as f32) as i32 + oh + 24,
+                );
+                r = union_rect(r, lfull);
             }
             r
         } else {
@@ -6781,7 +7190,10 @@ impl Island {
         // (pill, workspace discs); its band is inside every content rect
         // already, but keep the lock-state full-repaint guard intact.
         rect = clip_rect(rect, w, h);
-        let prev_slot_rect = self.slot_rects.get(si).and_then(|r| *r).unwrap_or(rect);
+        // A new shm slot is already transparent. Damage the full previous
+        // footprint for Wayland, but only erase pixels this slot once held.
+        let previous_pixels = self.slot_rects[si];
+        let prev_slot_rect = previous_pixels.unwrap_or(rect);
         let dmg = clip_rect(
             union_rect(union_rect(rect, self.last_rect.unwrap_or(rect)), prev_slot_rect),
             w,
@@ -6790,7 +7202,12 @@ impl Island {
         // iter108: the stage is drawn at logical 1x into this reused
         // scratch (grow-only, same pattern as the morph scratches) and
         // upscaled 2x into the shm buffer after the match below.
-        let need_scratch = (w * h * 4) as usize;
+        // The native clock replaces the entire top row. Avoid rendering a
+        // second copy into a full logical stage only to erase it again.
+        let native_clock = !frame_running && self.state == IslandState::Collapsed
+            && std::env::var_os("DYN_DUMP_DIR").is_none();
+        let leaving_panel = self.menu_image.is_populated() || self.scale_scratch.capacity() > 0;
+        let need_scratch = if native_menu || native_clock { 0 } else { (w * h * 4) as usize };
         if self.scale_scratch.len() != need_scratch {
             self.scale_scratch = vec![0; need_scratch];
         }
@@ -6812,10 +7229,59 @@ impl Island {
         // inside dmg too now (the capsule loop is bounded below), and
         // fresh memfds are already zero, so a stage-sized memset every
         // 16 ms was pure waste.
+        let mut resume_liquid_after_morph = false;
+        if !native_menu { self.menu_image = menu_render::MenuImage::default(); }
+        let morph_just_finished = morph_frame.map(|f| f.done).unwrap_or(false);
+        let draw_liquid_2x = render_scale == RENDER_SCALE
+            && !frame_running
+            && self.state == IslandState::Collapsed
+            && self.liquid.is_active();
+        if draw_liquid_2x {
+            let c = cfg();
+            self.liquid.sync_base_geom(
+                c.collapsed_width as f32,
+                c.bar_height as f32,
+                STAGE_W as f32,
+                STAGE_PAD_TOP,
+            );
+        }
+        // `drawn_bounds` is what THIS frame actually paints; `dmg` clears the union
+        // of `drawn_bounds` with both the previous frame and this recycled slot's
+        // previous frame so NO leftover wing pixels can ever survive across buffers.
+        let drawn_bounds = if draw_liquid_2x {
+            let lr = self.liquid.damage_rect_stage();
+            clip_rect(union_rect(rect, lr), w, h)
+        } else {
+            rect
+        };
+        let dmg = if draw_liquid_2x {
+            let prev_lr = self.liquid.last_damage_rect().unwrap_or(drawn_bounds);
+            clip_rect(union_rect(dmg, union_rect(drawn_bounds, prev_lr)), w, h)
+        } else {
+            dmg
+        };
         let draw_dict_2x_early = render_scale == RENDER_SCALE
             && (dictation_morph || (!frame_running && self.state == IslandState::Dictation));
         let __t0 = std::time::Instant::now();
-        if draw_dict_2x_early {
+        if native_menu {
+            if morph_just_finished { self.morph = None; }
+            if !self.morph_scratch_from.is_empty() || !self.morph_scratch_to.is_empty() {
+                self.morph_scratch_from = Vec::new();
+                self.morph_scratch_to = Vec::new();
+                free_panel_scratch();
+            }
+            self.menu_image.prepare(self.state, scale, morph_frame.as_ref(), self.font,
+                icon_font_for(&self.icon_font, self.state), &lock_data);
+        } else if native_clock || draw_liquid_2x {
+            // Both clock and liquid overlays render straight into the shm buffer.
+            ensure_tag_poller();
+            crate::tray::ensure_tray_host();
+            if morph_just_finished {
+                self.morph = None;
+                resume_liquid_after_morph = true;
+                design::set_sweep(f32::NAN);
+            }
+        } else if draw_dict_2x_early {
             if morph_frame.map(|f| f.done).unwrap_or(false) {
                 if self.morph_from_state == IslandState::Dictation
                     && self.state != IslandState::Dictation
@@ -6824,6 +7290,9 @@ impl Island {
                     *DICTATION_PREV_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
                 }
                 self.morph = None;
+                if self.state == IslandState::Collapsed && morph_just_finished {
+                    resume_liquid_after_morph = true;
+                }
                 Self::free_morph_scratches(
                     &mut self.morph_scratch_from,
                     &mut self.morph_scratch_to,
@@ -6873,7 +7342,11 @@ impl Island {
                 let from_w = self.morph_from_geom.width.max(1.0);
                 let ride = (frame.width / from_w).clamp(0.0, 1.0);
                 frame.outgoing_scale = frame.outgoing_scale.min(ride);
-                frame.incoming_scale = frame.incoming_scale.min(ride);
+                if self.morph_from_state != self.state {
+                    frame.incoming_scale = frame.incoming_scale.min(ride);
+                } else {
+                    frame.incoming_scale = 1.0;
+                }
                 draw_morph_frame(
                     stage_1x,
                     w,
@@ -6904,6 +7377,9 @@ impl Island {
                         *DICTATION_PREV_STATUS.lock().unwrap() = dictation_canvas::Status::Recording;
                     }
                     self.morph = None;
+                    if self.state == IslandState::Collapsed && morph_just_finished {
+                        resume_liquid_after_morph = true;
+                    }
                     // iter125/F-B: any completed morph can free the
                     // ~5.9 MB pair — the settled draw needs only
                     // scale_scratch (re-grown on the next expand). An
@@ -6937,14 +7413,36 @@ impl Island {
         // a morph/lockscreen frame is a full repaint.
         let Some(pool) = &mut self.pool else { return };
         let Some(canvas) = pool.canvas(&slot) else {
+
             self.redraw_wanted = true;
             return;
         };
-        dump_stage_frame(&self.scale_scratch, w, h);
+        if !self.scale_scratch.is_empty() { dump_stage_frame(&self.scale_scratch, w, h); }
         let __t_dump = __t0.elapsed();
         let draw_dict_2x = render_scale == RENDER_SCALE
             && (dictation_morph || (!frame_running && self.state == IslandState::Dictation));
-        if draw_dict_2x {
+        if native_menu {
+            self.menu_image.paint(canvas, bw, bh, self.state, morph_frame.as_ref(), previous_pixels);
+        } else if draw_liquid_2x {
+            let hover_glow = (self.pill_mix * self.pill_mix * (3.0 - 2.0 * self.pill_mix))
+                .max(crate::ws_pop() * 0.55);
+            let clock_f = clock_font().unwrap_or(self.font);
+            let clock_px = lock_timer::text_px(cfg().bar_height as f32);
+
+            self.liquid.render_2x(
+                canvas,
+                bw,
+                bh,
+                RENDER_SCALE as f32,
+                self.font,
+                &hhmm(),
+                clock_f,
+                clock_px,
+                hover_glow,
+                dmg,
+            );
+            self.liquid.record_drawn_rect(drawn_bounds);
+        } else if draw_dict_2x {
             let d_dmg = (
                 dmg.0 * RENDER_SCALE as i32,
                 dmg.1 * RENDER_SCALE as i32,
@@ -7011,6 +7509,10 @@ impl Island {
                     0.0,
                 );
             }
+        } else if native_clock {
+            if let Some(old) = previous_pixels {
+                clear_rect(canvas, bw, bh, menu_render::physical_bounds(old, scale));
+            }
         } else if render_scale == 1 {
             for row in dmg.1..dmg.3 {
                 let start = (row as usize * w as usize + dmg.0 as usize) * 4;
@@ -7021,20 +7523,6 @@ impl Island {
             upscale_canvas_2x_region(&self.scale_scratch, w, h, canvas, dmg);
         }
         let __t_up = __t0.elapsed();
-        // r1d §22: a settled expanded panel repaints its CONTENT at 2x
-        // over the upscaled capsule. The morph path keeps the region
-        // upscale (its frames blend two panel geometries, so there is no
-        // single panel-local content to redraw).
-        if false && !frame_running && self.morph.is_none() {
-            redraw_panel_content_2x(
-                canvas,
-                bw,
-                bh,
-                self.state,
-                self.font,
-                icon_font_for(&self.icon_font, self.state),
-            );
-        }
         // A1: every settled frame whose topmost element is the collapsed
         // pill replaces that rect with a 2x-rendered copy, so the clock
         // glyphs skip one resample. r1d §19: MENU_CYCLE states are
@@ -7044,13 +7532,14 @@ impl Island {
         // 258x35 hard-edged transparent rectangle through the open
         // panel (owner-reported live: "cubic and doesn't fit").
         // TrayMenu keeps the pill-row over wallpaper (panel hangs below).
-        let pill_on_top = matches!(self.state, IslandState::Collapsed | IslandState::TrayMenu);
+        let pill_on_top = (self.state == IslandState::Collapsed && !draw_liquid_2x) || self.state == IslandState::TrayMenu;
         // Dictation draws its own top-row capsule (waveform, spinner,
         // tick) directly at 2x. Re-painting the clock pill here wipes
         // those glyphs, so dictation must never take this override.
         if render_scale == RENDER_SCALE && pill_on_top {
             draw_top_row_2x(canvas, bw, bh, self.font, Some(self.pill_mix));
         }
+
         let buffer = match pool.create_buffer_in(
             &slot,
             bw as i32,
@@ -7068,21 +7557,18 @@ impl Island {
         // logical size, downsampling 2x -> 1.5x. Sent every frame so a
         // recreated surface can never attach a 2x buffer at scale 1
         // (which would display the island twice as large).
-        surface.set_buffer_scale(render_scale as i32);
+        let fractional = scale.fract() != 0.0;
+        surface.set_buffer_scale(if fractional { 1 } else { scale as i32 });
         if let Some(viewport) = &self.viewport {
-            if preview {
+            if preview || fractional {
                 viewport.set_destination(self.configured_size.0 as i32, self.configured_size.1 as i32);
             } else {
                 viewport.set_destination(-1, -1);
             }
         }
         surface.attach(Some(buffer.wl_buffer()), 0, 0);
-        surface.damage_buffer(
-            dmg.0 * render_scale as i32,
-            dmg.1 * render_scale as i32,
-            (dmg.2 - dmg.0) * render_scale as i32,
-            (dmg.3 - dmg.1) * render_scale as i32,
-        );
+        let (x0,y0,x1,y1) = menu_render::physical_bounds(dmg,scale);
+        surface.damage_buffer(x0, y0, x1-x0, y1-y0);
         surface.frame(&self.qh, surface.clone());
         surface.commit();
         if std::env::var_os("DYN_PROF").is_some() {
@@ -7101,10 +7587,12 @@ impl Island {
         // F-A step 1: ask for the release notification; the next draw
         // waits for it (or for the 250 ms safety cap).
         self.frame_pending = Some(std::time::Instant::now());
-        self.redraw_wanted = frame_running;
-        self.last_rect = Some(rect);
+        // A morph already has a paced timer. Only a deferred render needs
+        // the compositor callback to retry it, never a second animation loop.
+        self.redraw_wanted = false;
+        self.last_rect = Some(drawn_bounds);
         if si < self.slot_rects.len() {
-            self.slot_rects[si] = Some(rect);
+            self.slot_rects[si] = Some(drawn_bounds);
         }
         self.last_backdrop_factor = wallpaper_blur::backdrop_factor();
         self.buffer = Some(buffer);
@@ -7129,6 +7617,45 @@ impl Island {
         if self.ws_anim_wanted {
             self.ws_anim_wanted = false;
             self.kick_ws_anim();
+        }
+        // Release transient multi-MB render/cache buffers when settled back to Collapsed
+        // so idle memory drops sharply even after 500+ heavy panel spam cycles.
+        if resume_liquid_after_morph && self.state == IslandState::Collapsed && self.morph.is_none() {
+            let c = cfg();
+            self.liquid.sync_base_geom(
+                c.collapsed_width as f32,
+                c.bar_height as f32,
+                STAGE_W as f32,
+                STAGE_PAD_TOP,
+            );
+            let started = if let Some(next) = notifications::take_next_queued_banner(liquid::MAX_RESUME_NOTIF_AGE) {
+                self.liquid.show_notification(next);
+                true
+            } else {
+                self.liquid.resume_rest_mode()
+            };
+            if started {
+                self.kick_liquid_anim();
+                self.sync_fullscreen_visibility();
+            }
+        }
+        if !frame_running && self.morph.is_none() && self.state == IslandState::Collapsed && !self.liquid.is_active() {
+            let mut freed = leaving_panel;
+            if self.scale_scratch.capacity() > 0 {
+                self.scale_scratch = Vec::new();
+                freed = true;
+            }
+            if self.morph_scratch_from.capacity() > 0 || self.morph_scratch_to.capacity() > 0 {
+                self.morph_scratch_from = Vec::new();
+                self.morph_scratch_to = Vec::new();
+                freed = true;
+            }
+            if freed {
+                free_panel_scratch();
+                library::release_idle_caches();
+                wallpaper_blur::release_idle_buffers();
+                unsafe { libc::malloc_trim(0) };
+            }
         }
     }
 }
@@ -7281,6 +7808,18 @@ delegate_pointer!(Island);
 delegate_noop!(Island: ignore WlRegion);
 delegate_noop!(Island: ignore WpViewporter);
 delegate_noop!(Island: ignore WpViewport);
+delegate_noop!(Island: ignore WpFractionalScaleManagerV1);
+impl smithay_client_toolkit::reexports::client::Dispatch<WpFractionalScaleV1, ()> for Island {
+    fn event(state: &mut Self, _: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event,
+        _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.preferred_scale = scale;
+            if MENU_CYCLE.contains(&state.state) || state.state == IslandState::Notifications {
+                state.draw_if_ready();
+            }
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Seat / pointer / keyboard (iter20). SeatHandler binds ONLY the
@@ -7444,8 +7983,12 @@ impl PointerHandler for Island {
                         set_pill_hovered(false);
                         set_tray_hover_idx(None);
                         crate::tray::set_menu_hover_row(None);
+                        self.liquid.on_pointer_leave();
+                        if self.state == IslandState::Notifications {
+                            notifications::clear_hover();
+                        }
                         self.redraw_wanted = true;
-                        self.wheel_accum = 0.0;
+                        self.wheel = wheel::Wheel::default();
                         // Leave always collapses a menu state (decided:
                         // no distinction between hover-opened and
                         // socket-opened expansions). The launcher is
@@ -7455,7 +7998,8 @@ impl PointerHandler for Island {
                         // launch collapse it instead. The clipboard
                         // is the second exception, for the same reason.
                         if (MENU_CYCLE.contains(&self.state)
-                            || self.state == IslandState::TrayMenu)
+                            || self.state == IslandState::TrayMenu
+                            || self.state == IslandState::Notifications)
                             && self.state != IslandState::Launcher
                             && self.state != IslandState::Clipboard
                             && self.menu_close_at.is_none()
@@ -7474,6 +8018,41 @@ impl PointerHandler for Island {
                         event.position.1
                     );
                     self.last_click = Some(event.position);
+                    if self.state == IslandState::Collapsed && self.morph.is_none() && self.liquid.is_active() {
+                        match self.liquid.classify_click(event.position, false) {
+                            liquid::LiquidClick::OpenMusic => {
+                                self.request_state(MENU_CYCLE[0]);
+                                continue;
+                            }
+                            liquid::LiquidClick::OpenControlCenter => {
+                                self.request_state(IslandState::ControlCenter);
+                                continue;
+                            }
+                            liquid::LiquidClick::DismissNotification(id) => {
+                                notifications::dismiss_id(id);
+                                self.liquid.dismiss_active_banner();
+                                self.kick_liquid_anim();
+                                self.draw_if_ready();
+                                continue;
+                            }
+                            liquid::LiquidClick::ActivateNotification(id) => {
+                                let has_action = notifications::get_entry(id)
+                                    .map(|e| e.has_default_action())
+                                    .unwrap_or(false);
+                                if has_action {
+                                    notifications::invoke_action(id, "default");
+                                    notifications::dismiss_id(id);
+                                    self.liquid.dismiss_active_banner();
+                                    self.kick_liquid_anim();
+                                    self.draw_if_ready();
+                                } else {
+                                    self.request_state(IslandState::Notifications);
+                                }
+                                continue;
+                            }
+                            liquid::LiquidClick::None => {}
+                        }
+                    }
                     self.arm_menu_dwell();
                     // iter27 (D1/D2 hit-test): the decision is the pure
                     // classify_press() above — this arm only executes it.
@@ -7492,11 +8071,9 @@ impl PointerHandler for Island {
                     let music_hit = if self.state == IslandState::Music
                         && self.morph.is_none()
                     {
-                        music_panel::control_hit(
-                            self.font,
-                            event.position,
-                            panel_origin(self.state),
-                        )
+                        let (x, y) = panel_origin(self.state);
+                        let inset = self.state.size().1.saturating_sub(music_panel::PANEL_H);
+                        music_panel::control_hit(self.font, event.position, (x, y + inset as f32 * 0.5))
                     } else {
                         None
                     };
@@ -7559,10 +8136,11 @@ impl PointerHandler for Island {
                         }
                         PressAction::CcToggle(i) => {
                             eprintln!("dynamite-rust: DBG press -> cc toggle {}", i);
-                            controlcenter_panel::cc_toggle_index(i);
-                            // draw() re-reads ControlCenterData::live(),
-                            // so the redraw shows the REAL post-action
-                            // state, never a local-only flip.
+                            use controlcenter_panel::{Tile, TOGGLES};
+                            match TOGGLES[i].key {
+                                Tile::System(key) => controlcenter_panel::cc_toggle(key),
+                                Tile::Caffeine8 => self.toggle_caffeine8(),
+                            }
                             self.draw_if_ready();
                         }
                         PressAction::CcBtOpen => {
@@ -7603,8 +8181,39 @@ impl PointerHandler for Island {
                             spawn_exec("\"$HOME/.local/bin/scaler\"");
                         }
                         PressAction::CcNotifications => {
-                            self.request_state(IslandState::Collapsed);
-                            spawn_exec("swaync-client --open-panel");
+                            self.request_state(IslandState::Notifications);
+                        }
+                        PressAction::NotifHit(hit) => {
+                            match hit {
+                                notifications::CenterHit::DndToggle => {
+                                    notifications::toggle_dnd();
+                                    self.last_cc_fingerprint = None;
+                                    self.draw_if_ready();
+                                }
+                                notifications::CenterHit::ClearAll => {
+                                    notifications::clear_all();
+                                    self.last_cc_fingerprint = None;
+                                    self.apply_state_instant(IslandState::Notifications);
+                                    self.draw_if_ready();
+                                }
+                                notifications::CenterHit::Dismiss(id) => {
+                                    notifications::dismiss_id(id);
+                                    self.last_cc_fingerprint = None;
+                                    self.apply_state_instant(IslandState::Notifications);
+                                    self.draw_if_ready();
+                                }
+                                notifications::CenterHit::Activate(id) => {
+                                    if let Some(entry) = notifications::get_entry(id) {
+                                        if entry.has_default_action() {
+                                            notifications::invoke_action(id, "default");
+                                        }
+                                    }
+                                    notifications::dismiss_id(id);
+                                    self.last_cc_fingerprint = None;
+                                    self.request_state(IslandState::Collapsed);
+                                }
+                                notifications::CenterHit::None => {}
+                            }
                         }
                         PressAction::CcPower(i) => {
                             eprintln!("dynamite-rust: DBG press -> cc power {}", i);
@@ -7695,7 +8304,7 @@ impl PointerHandler for Island {
                                     cmd
                                 );
                                 self.request_state(IslandState::Collapsed);
-                                spawn_exec(cmd);
+                                spawn_authenticated_lock();
                             } else {
                                 eprintln!(
                                     "dynamite-rust: DBG press -> power {} ({}): NOT executed, command-path only",
@@ -7769,6 +8378,15 @@ impl PointerHandler for Island {
                     }
                 }
                 PointerEventKind::Press { button, .. } if button == BTN_RIGHT => {
+                    if self.state == IslandState::Collapsed && self.morph.is_none() && self.liquid.is_active() {
+                        if let liquid::LiquidClick::DismissNotification(id) = self.liquid.classify_click(event.position, true) {
+                            notifications::dismiss_id(id);
+                            self.liquid.dismiss_active_banner();
+                            self.kick_liquid_anim();
+                            self.draw_if_ready();
+                            continue;
+                        }
+                    }
                     // iter108: right click on a tray icon opens
                     // the app's DBusMenu as the TrayMenu panel
                     // (FetchMenu runs on the tray thread; the
@@ -7803,6 +8421,21 @@ impl PointerHandler for Island {
                     let mut hover_changed = over != self.pointer_over
                         || ph != pill_hovered()
                         || th != tray_hover_idx();
+                    if self.state == IslandState::Collapsed && self.morph.is_none() && self.liquid.is_active() {
+                        self.liquid.on_pointer_move(event.position);
+                        if self.liquid.is_notification_banner() {
+                            hover_changed = true;
+                        }
+                    }
+                    if self.state == IslandState::Notifications {
+                        let (ox, oy) = panel_origin(IslandState::Notifications);
+                        if notifications::update_center_hover(
+                            event.position.0 as f32 - ox,
+                            event.position.1 as f32 - oy,
+                        ) {
+                            hover_changed = true;
+                        }
+                    }
                     if self.state == IslandState::TrayMenu {
                         let (ox, oy) = panel_origin(IslandState::TrayMenu);
                         let row = crate::tray::menu_row_index_at(
@@ -7866,6 +8499,16 @@ impl PointerHandler for Island {
                         };
                         if delta != 0 {
                             crate::tray::scroll_index(i, delta);
+                        }
+                    } else if self.state == IslandState::Notifications {
+                        let delta = if vertical.discrete != 0 {
+                            vertical.discrete as f32
+                        } else {
+                            vertical.absolute as f32 / 15.0
+                        };
+                        if delta != 0.0 {
+                            notifications::scroll_center(delta);
+                            self.draw_if_ready();
                         }
                     } else {
                         self.on_wheel(vertical);
@@ -8047,10 +8690,26 @@ fn main() {
         libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
     }
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--render-lock-background") {
+        match render_lock_background_cli(&args) {
+            Ok(()) => return,
+            Err((code, message)) => {
+                eprintln!("dynamite-rust: {message}");
+                std::process::exit(code);
+            }
+        }
+    }
     if args.len() > 1 {
         let word = args[1].as_str();
         let msg = if args.len() > 2 && (word == "theme" || word == "accent") {
             Some(format!("{word}:{}", args[2]))
+        } else if word.starts_with("hud_brightness:")
+            || word.starts_with("hud_volume:")
+            || word.starts_with("hud_power:")
+            || word.starts_with("notify:")
+            || word.starts_with("notify_crit:")
+        {
+            Some(word.to_string())
         } else {
             None
         };
@@ -8063,8 +8722,19 @@ fn main() {
                 }
             }
         }
+        if word == "lock" || word == "lockscreen" {
+            run_authenticated_lock();
+        }
+        if word == "lock-preview" {
+            match send_command("lock-preview") {
+                Ok(()) => return,
+                Err(e) => {
+                    eprintln!("dynamite-rust: could not reach daemon: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         if word == "quit"
-            || word == "lockscreen"
             || word == "unlock"
             || word == "locktype"
             || word == "lockback"
@@ -8074,6 +8744,16 @@ fn main() {
             || word == "reload"
             || word == "theme-restore"
             || word == "sync-theme"
+            || word == "notif-toggle"
+            || word == "notif-clear"
+            || word == "dnd"
+            || word == "caffeine8-on"
+            || word == "caffeine8-off"
+            || word == "caffeine8-status"
+            || word == "hud_screen_off"
+            || word == "media_toast"
+            || word == "media_pill"
+            || word == "media_stop"
         {
             match send_command(word) {
                 Ok(()) => return,
@@ -8083,7 +8763,7 @@ fn main() {
                 }
             }
         }
-        eprintln!("usage: dynamite-rust [collapsed|clock|lock|power|music|calendar|controlcenter|launcher|clipboard|wallpaper|themes|lockscreen|unlock|locktype|lockback|lockwrong|quit]");
+        eprintln!("usage: dynamite-rust [collapsed|clock|lock|power|music|calendar|controlcenter|launcher|clipboard|wallpaper|themes|lockscreen|lock-preview|caffeine8-on|caffeine8-off|caffeine8-status|unlock|locktype|lockback|lockwrong|quit]");
         std::process::exit(2);
     }
 
@@ -8121,13 +8801,20 @@ fn main() {
         manager.destroy();
         viewport
     });
+    // The preferred scale follows this surface, including on a mixed-DPI dock.
+    if viewport.is_some() {
+        if let Ok(manager) = globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()) {
+            let _fractional_scale = manager.get_fractional_scale(&surface, &qh, ());
+            manager.destroy();
+        }
+    }
     let layer =
         layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some(NAMESPACE), None);
     layer.set_anchor(Anchor::TOP);
     layer.set_margin(stage_margin_top(), 0, 0, 0);
     layer.set_exclusive_zone(pill_strip_px());
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-    layer.set_size(STAGE_W, STAGE_H);
+    layer.set_size(STAGE_W, stage_height());
     layer.wl_surface().commit();
 
     // F-A: the 2-slot shm ring is created on the first draw for the
@@ -8233,6 +8920,34 @@ fn main() {
     }
     ensure_fullscreen_watcher();
 
+    // Native D-Bus org.freedesktop.Notifications + AC power plug-in monitor wake pipe.
+    {
+        let (rx, tx) = std::os::unix::net::UnixStream::pair()
+            .expect("notifications wake pipe");
+        rx.set_nonblocking(true).expect("notif wake nonblocking");
+        tx.set_nonblocking(true).expect("notif wake nonblocking");
+        notifications::set_wake_tx(tx);
+        loop_handle
+            .insert_source(
+                Generic::new(rx, Interest::READ, Mode::Level),
+                move |_, stream, state: &mut Island| {
+                    use std::io::Read;
+                    let mut buf = [0u8; 64];
+                    let mut stream_ref: &std::os::unix::net::UnixStream = &stream;
+                    loop {
+                        match stream_ref.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => continue,
+                        }
+                    }
+                    state.drain_liquid_events();
+                    Ok(PostAction::Continue)
+                },
+            )
+            .expect("notifications wake source");
+    }
+    notifications::ensure_notification_daemon();
+
     // iter97: start the event-driven tag watcher (idempotent; the
     // 1 s poller below stays as fallback/resync).
     ensure_tag_watcher();
@@ -8252,7 +8967,7 @@ fn main() {
             .insert_source(timer, move |_, _, state: &mut Island| {
                 let mut changed = false;
                 ensure_tag_poller();
-                // Clicked/open menus dwell for 12 s, then close by
+                // Clicked/open menus dwell for the configured interval, then close by
                 // themselves. Hover-only opens still collapse on
                 // pointer leave; Launcher/Clipboard keep keyboard focus.
                 if let Some(due) = state.menu_close_at {
@@ -8266,7 +8981,7 @@ fn main() {
                         changed = true;
                     }
                 }
-                read_fullscreen_once();
+                // read_fullscreen_once(); // MOVED: stalls main loop (800ms lag)
                 state.sync_fullscreen_visibility();
 
                 if (wallpaper_blur::backdrop_factor() - state.last_backdrop_factor).abs() > 0.05 {
@@ -8320,6 +9035,21 @@ fn main() {
                 // fingerprint steps once a second while Playing
                 // and is frozen while Paused, so no redraw storm
                 // when paused.
+                if state.liquid.poll_media(state.state == IslandState::Collapsed && state.morph.is_none()) {
+                    if state.state == IslandState::Collapsed && state.morph.is_none() {
+                        state.kick_liquid_anim();
+                        changed = true;
+                        state.draw_if_ready();
+                    }
+                }
+                if state.state == IslandState::Notifications {
+                    let fp = notifications::fingerprint();
+                    if state.last_notif_fingerprint != fp {
+                        state.last_notif_fingerprint = fp;
+                        changed = true;
+                        state.draw_if_ready();
+                    }
+                }
                 if state.state == IslandState::Music {
                     let fp = music_panel::fingerprint(&music_panel::live_cached());
                     if state.last_music_fingerprint.as_deref() != Some(fp.as_str()) {
@@ -8399,11 +9129,93 @@ fn main() {
             .insert_source(
                 Generic::new(datagram, Interest::READ, Mode::Level),
                 move |_, sock, state: &mut Island| {
-                    let mut buf = [0u8; 512];
+                    let mut buf = [0u8; 2048];
                     match sock.recv(&mut buf) {
                         Ok(n) => {
                             let word = String::from_utf8_lossy(&buf[..n]).trim().to_string();
-                            if let Some(rest) = word.strip_prefix("dictation_bars:") {
+
+                            if let Some(rest) = word.strip_prefix("hud_brightness:") {
+                                if let Ok(pct) = rest.trim().parse::<f32>() {
+                                    notifications::push_hud_event(notifications::HudEvent::Brightness { pct: pct.clamp(0.0, 100.0) });
+                                    state.drain_liquid_events();
+                                }
+                            } else if let Some(rest) = word.strip_prefix("hud_volume:") {
+                                let mut it = rest.trim().split(':');
+                                let pct = it.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+                                let muted = it.next().map(|s| s == "1" || s == "true").unwrap_or(false);
+                                notifications::push_hud_event(notifications::HudEvent::Volume { pct: pct.clamp(0.0, 150.0), muted });
+                                state.drain_liquid_events();
+                            } else if word == "hud_screen_off" {
+                                notifications::push_hud_event(notifications::HudEvent::ScreenOff);
+                                state.drain_liquid_events();
+                            } else if let Some(rest) = word.strip_prefix("hud_power:") {
+                                let parts: Vec<&str> = rest.trim().split(':').collect();
+                                let plugged = parts.first().map(|s| *s == "charging" || *s == "1" || *s == "plugged").unwrap_or(true);
+                                let pct = parts.get(1).and_then(|s| s.parse::<u8>().ok()).unwrap_or(100);
+                                let watts = parts.get(2).and_then(|s| s.parse::<u32>().ok());
+                                notifications::push_hud_event(notifications::HudEvent::Power {
+                                    plugged,
+                                    pct: pct.min(100),
+                                    watts,
+                                    status: if plugged { "Charging".to_string() } else { "Discharging".to_string() },
+                                });
+                                state.drain_liquid_events();
+                            } else if let Some(rest) = word.strip_prefix("notify:") {
+
+                                let parts: Vec<&str> = rest.splitn(3, '|').collect();
+                                if parts.len() == 3 {
+                                    notifications::push_synthetic_notification(parts[0], parts[1], parts[2]);
+                                    state.drain_liquid_events();
+                                }
+                            } else if let Some(rest) = word.strip_prefix("notify_crit:") {
+                                let parts: Vec<&str> = rest.splitn(3, '|').collect();
+                                if parts.len() == 3 {
+                                    notifications::push_synthetic_critical(parts[0], parts[1], parts[2]);
+                                    state.drain_liquid_events();
+                                }
+                            } else if word == "media_stop" {
+                                state.liquid.clear_media_demo();
+                                state.kick_liquid_anim();
+                                state.draw_if_ready();
+                            } else if word == "notif-toggle" {
+                                if state.state == IslandState::Notifications {
+                                    state.request_state(IslandState::Collapsed);
+                                } else {
+                                    state.request_state(IslandState::Notifications);
+                                }
+                            } else if word == "notif-clear" {
+                                notifications::clear_all();
+                                state.last_cc_fingerprint = None;
+                                state.drain_liquid_events();
+                                state.draw_if_ready();
+                            } else if word == "dnd" {
+                                notifications::toggle_dnd();
+                                state.last_cc_fingerprint = None;
+                                state.draw_if_ready();
+                            } else if word == "caffeine8-on" {
+                                state.set_caffeine8_enabled(true);
+                            } else if word == "caffeine8-off" {
+                                state.set_caffeine8_enabled(false);
+                            } else if word == "caffeine8-status" {
+                                let status = state.caffeine8.status();
+                                state.show_caffeine8(status);
+                            } else if word == "media_toast" {
+                                if state.state != IslandState::Collapsed {
+                                    state.apply_state_instant(IslandState::Collapsed);
+                                }
+                                state.liquid.show_media_toast_from_cache();
+                                state.frame_pending = None;
+                                state.kick_liquid_anim();
+                                state.draw_if_ready();
+                            } else if word == "media_pill" {
+                                if state.state != IslandState::Collapsed {
+                                    state.apply_state_instant(IslandState::Collapsed);
+                                }
+                                state.liquid.show_media_pill_demo();
+                                state.frame_pending = None;
+                                state.kick_liquid_anim();
+                                state.draw_if_ready();
+                            } else if let Some(rest) = word.strip_prefix("dictation_bars:") {
                                 let mut bars = [0.0f32; 27];
                                 for (slot, tok) in rest.split_whitespace().enumerate().take(27) {
                                     if let Ok(v) = tok.parse::<f32>() {
@@ -8468,11 +9280,34 @@ fn main() {
                                 state.draw_if_ready();
                             } else if word == "quit" {
                                 state.loop_signal.stop();
-                            } else if word == "lockscreen" {
-                                // Fullscreen preview — bypasses
-                                // begin_morph (no capsule morph for the
-                                // lockscreen); see enter_lockscreen.
-                                state.enter_lockscreen(&loop_handle_ctrl);
+                            } else if word == "lockscreen" || word == "lock" {
+                                // Real session lock. Older installed CLI builds
+                                // send this datagram, so route it through the
+                                // authenticated locker here too.
+                                if state.state == IslandState::Lockscreen {
+                                    state.exit_lockscreen(&loop_handle_ctrl, IslandState::Collapsed);
+                                } else {
+                                    state.request_state(IslandState::Collapsed);
+                                }
+                                spawn_authenticated_lock();
+                            } else if word == "lock-preview" {
+                                // The daemon owns the timeout even when Settings exits.
+                                if let Some(timer) = state.preview_timeout.take() {
+                                    loop_handle_ctrl.remove(timer);
+                                }
+                                let timeout = loop_handle_ctrl.insert_source(
+                                    Timer::from_duration(Duration::from_secs(6)),
+                                    |_, _, state: &mut Island| {
+                                        state.preview_timeout = None;
+                                        let handle = state.loop_handle.clone();
+                                        state.exit_lockscreen(&handle, IslandState::Collapsed);
+                                        TimeoutAction::Drop
+                                    },
+                                );
+                                if let Ok(timer) = timeout {
+                                    state.preview_timeout = Some(timer);
+                                    state.enter_lockscreen(&loop_handle_ctrl);
+                                }
                             } else if word == "unlock" {
                                 state.exit_lockscreen(
                                     &loop_handle_ctrl,
@@ -8571,8 +9406,19 @@ fn main() {
                                 if let Some(layer) = &state.layer {
                                     layer.set_margin(stage_margin_top(), 0, 0, 0);
                                     layer.set_exclusive_zone(pill_strip_px());
+                                    if state.state != IslandState::Lockscreen {
+                                        layer.set_size(STAGE_W, stage_height());
+                                        layer.wl_surface().commit();
+                                    }
                                 }
                                 if state.state == IslandState::Collapsed {
+                                    let c = cfg();
+                                    state.liquid.sync_base_geom(
+                                        c.collapsed_width as f32,
+                                        c.bar_height as f32,
+                                        STAGE_W as f32,
+                                        STAGE_PAD_TOP,
+                                    );
                                     state.apply_state_instant(IslandState::Collapsed);
                                 }
                                 state.draw_if_ready();
@@ -8620,7 +9466,9 @@ fn main() {
         shm,
         layer_shell,
         layer: Some(layer),
+        caffeine8: caffeine8::Controller::install(&globals, &qh, &loop_handle),
         viewport,
+        preferred_scale: 240,
         pool: None,
         buffer: None,
         font,
@@ -8631,14 +9479,24 @@ fn main() {
         lock_wallpaper: None,
         morph: None,
         morph_from_state: IslandState::Collapsed,
+        menu_image: menu_render::MenuImage::default(),
         morph_drawn: None,
         morph_token: None,
         morph_from_geom: morph::Geometry::collapsed(),
         morph_to_geom: morph::Geometry::collapsed(),
         lock_anim: None,
         lock_anim_token: None,
+        preview_timeout: None,
         lock_exit_target: IslandState::Collapsed,
         dictation_token: None,
+        liquid: liquid::LiquidController::new(
+            cfg().collapsed_width as f32,
+            cfg().bar_height as f32,
+            STAGE_W as f32,
+            STAGE_PAD_TOP,
+        ),
+        liquid_token: None,
+        last_notif_fingerprint: String::new(),
         slot_rects: Vec::new(),
         morph_scratch_from: Vec::new(),
         morph_scratch_to: Vec::new(),
@@ -8675,8 +9533,7 @@ fn main() {
         menu_close_at: None,
         last_state_change_at: std::time::Instant::now(),
         last_pointer_pos: None,
-        wheel_accum: 0.0,
-        last_wheel_step: None,
+        wheel: wheel::Wheel::default(),
         last_click: None,
         cc_drag: None,
         // iter36 a6b: resolved from config after load_config() below
@@ -8705,6 +9562,10 @@ fn main() {
         set_selection(island.cal_offset, island.wall_selected, island.theme_selected);
     }
 
+    // Clear stale session state after a restart or unexpected exit.
+    island.show_caffeine8(island.caffeine8.status());
+    // One startup snapshot makes the first Control Center open immediately usable.
+    controlcenter_panel::refresh_if_due();
     event_loop
         .run(None, &mut island, |_| {})
         .expect("event loop");
@@ -8951,7 +9812,8 @@ mod iter26_tests {
             (IslandState::ControlCenter, (150.0, 296.0)),
             (IslandState::Launcher, (252.0, 62.0)),
             (IslandState::Wallpaper, (16.0, 227.0)),
-            (IslandState::Themes, (12.0, 327.0)),
+            (IslandState::Themes, (12.0, themes_panel::PANEL_H as f32 - 18.0)),
+            (IslandState::Clipboard, (12.0, 20.0)),
         ];
         // Panel-LOCAL offsets, resolved against the live origin: these
         // were hand-picked dead bands (not on an arrow, row, disc or
@@ -9724,20 +10586,20 @@ mod iter30_tests {
 
     #[test]
     fn workspace_digit_fits() {
-        // iter92: the digit at WS_NUMBER_PX must fit inside a Ø16
-        // disc with margin — rasterize 1..=4 with the real UI font.
-        // Vendored asset is embedded, so this never depends on $HOME.
-        let font = ui_font();
-        for n in 1..=4u8 {
-            let row = layout_text(&font, &n.to_string(), WS_NUMBER_PX);
-            // Digit bitmap height ~8 px (0.5 x Ø16); width well inside.
-            let max_h = row.glyphs.iter().map(|(m, _)| m.height).max().unwrap_or(0);
-            assert!(max_h <= 9, "digit {n} height {max_h} too tall for Ø16");
-            assert!(
-                row.width <= 2.0 * WS_DISC_R - 4.0,
-                "digit {n} width {} too wide for Ø16",
-                row.width
-            );
+        let font = clock_font().unwrap_or(ui_font());
+        for scale in [1.0,2.0] {
+            for n in 1..=4u8 {
+                let row = layout_text(font,&n.to_string(),WS_NUMBER_PX*scale);
+                let (m,mask) = &row.glyphs[0];
+                let x0 = (-row.width/2.0 + m.xmin as f32).round();
+                let y0 = (row.ascent - row.height/2.0 - m.ymin as f32 - m.height as f32).round();
+                assert!(mask.iter().any(|&v|v>128));
+                for (i,&a) in mask.iter().enumerate().filter(|(_,a)|**a>40) {
+                    let x = x0+(i%m.width) as f32+0.5;
+                    let y = y0+(i/m.width) as f32+0.5;
+                    assert!(x.hypot(y)<(WS_DISC_R-1.0)*scale,"digit {n} clipped at {x},{y}, alpha {a}");
+                }
+            }
         }
     }
 
@@ -10197,7 +11059,7 @@ mod iter36_tests {
 
     #[test]
     fn power_action_commands() {
-        assert_eq!(power_panel::action_command(2), ("lock", "swaylock -f -c 000000"));
+        assert_eq!(power_panel::action_command(2), ("lock", "dynamite-rust lockscreen"));
         assert_eq!(power_panel::action_command(0), ("suspend", "loginctl suspend"));
         assert_eq!(power_panel::action_command(1), ("logout", "loginctl terminate-session $XDG_SESSION_ID"));
         assert_eq!(power_panel::action_command(3), ("reboot", "loginctl reboot"));
@@ -10208,6 +11070,16 @@ mod iter36_tests {
 #[cfg(test)]
 mod iter39_keyboard_tests {
     use super::*;
+
+    #[test]
+    fn tall_music_panel_fits_including_the_spring_and_shadow() {
+        assert_eq!(stage_height_for(150), STAGE_H);
+        for height in 60..=800 {
+            let stage = stage_height_for(height);
+            assert_eq!(stage % 2, 0);
+            assert!(stage as f32 >= STAGE_PAD_TOP + 1.1 * height as f32 + 15.0);
+        }
+    }
 
     #[test]
     fn cycle_order_is_the_full_menu_sequence() {
@@ -10521,25 +11393,18 @@ mod iter108_tests {
 
     #[test]
     fn nav_discs_round_at_2x() {
-        let mut stage = vec![0u8; (STAGE_W * STAGE_H * 4) as usize];
-        draw_nav_arrows_stage(&mut stage, STAGE_W, STAGE_H, IslandState::Power);
-        let up = upscale_canvas_2x(&stage, STAGE_W, STAGE_H);
-        // Obsidian Precision Glass nav disc gradient midpoint fill (18, 21, 29).
-        let fill = (20u8, 23u8, 31u8);
+        let mut up = vec![0; (STAGE_W*STAGE_H*16) as usize];
+        let fill = (255u8,255u8,255u8);
         let ((lx, ly), (rx, ry)) = nav_disc_centres(IslandState::Power);
-        for (name, (cx, cy)) in [("nav-left", (lx, ly)), ("nav-right", (rx, ry))] {
-            // 64x64 tile centred on the disc in the 2x buffer.
+        for (name, (cx, cy),dir) in [("nav-left", (lx, ly),-1.0), ("nav-right", (rx, ry),1.0)] {
+            draw_nav_disc_scaled(&mut up,2*STAGE_W,2*STAGE_H,2.0*cx,2.0*cy,dir,1.0,2.0);
             let tx = (2.0 * cx - 32.0).round() as i32;
             let ty = (2.0 * cy - 32.0).round() as i32;
-            let prof = disc_row_widths(
-                &up,
-                2 * STAGE_W,
-                tx,
-                ty,
-                64,
-                (fill.0 as f32, fill.1 as f32, fill.2 as f32),
-                0.5,
-            );
+            // Alpha is independent of the rim, black fill and arrow colour.
+            let prof: Vec<u32> = (0..64).map(|y| (0..64).filter(|x| {
+                let i = ((ty+y)*2*STAGE_W as i32 + tx + x) as usize * 4;
+                up[i+3]>155
+            }).count() as u32).collect();
             let ideal = ideal_profile(
                 NAV_DISC_R,
                 fill,
@@ -11334,8 +12199,8 @@ mod iter135_tests {
         let interior = luma(at(x0 + (5.0 * s) as u32, y0 + (6.0 * s) as u32));
 
         assert!(
-            top >= 68.0,
-            "top edge luma {top:.1} < 68 (interior {interior:.1})"
+            (30.0..=55.0).contains(&top) && top > interior + 20.0,
+            "hairline contrast out of range: top {top:.1}, interior {interior:.1}"
         );
         assert!(
             interior < 25.0,
@@ -11354,6 +12219,35 @@ mod iter135_tests {
 #[cfg(test)]
 mod morph_anchor_tests {
     use super::*;
+
+    #[test]
+    fn clock_subset_matches_the_original_at_each_display_scale() {
+        let original = fontdue::Font::from_bytes(
+            &include_bytes!("../assets/fonts/Inter-Clock.ttf")[..],
+            fontdue::FontSettings::default(),
+        ).unwrap();
+        let subset = clock_font().expect("embedded clock font");
+        for scale in [1.0, 1.5, 2.0] {
+            for height in [18.0, 25.0, 28.0, 80.0] {
+                let size = lock_timer::text_px(height) * scale;
+                for ch in "0123456789:".chars() {
+                    assert_eq!(subset.rasterize(ch, size), original.rasterize(ch, size));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alert_subset_includes_all_hud_and_banner_glyphs() {
+        let font = liquid::alert_icon_font().expect("embedded alert font");
+        for cp in [0xe002, 0xe04b, 0xe04d, 0xe04e, 0xe04f, 0xe050,
+                   0xe1a5, 0xe1ac, 0xe1ad, 0xe3ab, 0xe405, 0xe412,
+                   0xe5cd, 0xe646, 0xe7f4, 0xe7f5, 0xe7f6, 0xea0b] {
+            let ch = char::from_u32(cp).unwrap();
+            assert!(font.has_glyph(ch), "missing U+{cp:04x}");
+            assert!(font.rasterize(ch, 24.0).1.iter().any(|&a| a > 128));
+        }
+    }
 
     /// The eased frame a real pill <-> menu morph presents at raw
     /// (wall-clock) progress, built exactly like begin_morph does.
@@ -11503,7 +12397,7 @@ mod morph_anchor_tests {
         let (ox, _) = panel_origin(IslandState::ControlCenter);
         let (hx, _) = controlcenter_panel::header_clock_center(ui_font(), &hhmm());
         let center = (ox + hx).round() as u32;
-        let cc_clock = lit_bbox(&cc, w, center - 23, center + 23, 16, 48, 200).expect("settled CC clock");
+        let cc_clock = lit_bbox(&cc, w, center - 34, center + 34, 12, 48, 200).expect("settled CC clock");
         let (mc, mw) = render(IslandState::Collapsed, IslandState::ControlCenter, 0.0);
         let at0 = lit_bbox(&mc, mw, 380, 620, 0, 31, 200).expect("morph clock at raw 0");
         assert!(
@@ -11514,7 +12408,7 @@ mod morph_anchor_tests {
             "first expand frame draws the clock at {at0:?}, the settled pill at {pill_clock:?}"
         );
         let (mc1, mw1) = render(IslandState::Collapsed, IslandState::ControlCenter, 1.0);
-        let at1 = lit_bbox(&mc1, mw1, center - 23, center + 23, 16, 48, 200).expect("morph clock at raw 1");
+        let at1 = lit_bbox(&mc1, mw1, center - 34, center + 34, 12, 48, 200).expect("morph clock at raw 1");
         assert!(
             at1.0 == cc_clock.0
                 && at1.1 == cc_clock.1
@@ -11581,9 +12475,15 @@ mod iter136_tests {
         // deep obsidian slate interior (#0B0D14..#141822) — never flat #000000 or washed grey.
         let cx = x0 + w2 / 2;
         let top_l = luma(over(cx, y0 + 1));
-        assert!(top_l >= 68.0, "top pearl rim luma {top_l:.1} < 68");
+        assert!((16.0..=42.0).contains(&top_l), "inner hairline {top_l:.1}");
         let bot_l = luma(over(cx, y0 + h2 - 1));
         assert!(bot_l >= 32.0, "bottom edge luma {bot_l:.1} < 32");
+        for y in y0..y0+h2 {
+            let mut ink = (x0..x0+w2).filter(|x| canvas[byte(*x,y)+3] >= 180);
+            let first = ink.next().unwrap();
+            let last = ink.last().unwrap();
+            assert!((first..=last).all(|x|canvas[byte(x,y)+3]>=180));
+        }
         for ly in 6..20 {
             let x = x0 + (10.0 * s) as i32;
             let y = y0 + (ly as f32 * s) as i32;
@@ -11787,6 +12687,70 @@ mod iter136_tests {
         composite_panel("calendar-2x", IslandState::Calendar, 1);
         composite_panel("wallpaper-2x", IslandState::Wallpaper, 1);
         composite_panel("themes-2x", IslandState::Themes, 1);
+        // Also render dynamic 3-result Launcher ('w' search auto-resize) and 0-result empty state.
+        {
+            let lw = crate::launcher_panel::PANEL_W;
+            let mut ldata = crate::launcher_panel::LauncherData::video_defaults();
+            ldata.apps.truncate(3);
+            ldata.selected = 0;
+            ldata.offset = 0;
+            let lh3 = crate::launcher_panel::height_for_count(3);
+            let mut panel = vec![0u8; (lw * lh3 * 4) as usize];
+            crate::launcher_panel::draw_launcher_panel_with_data(&mut panel, lw, lh3, font, icon_font.as_ref(), &ldata, (0.0, 0.0));
+            let pad = 28u32;
+            let (cw, ch) = (lw + pad * 2, lh3 + pad * 2);
+            let mut out = vec![0u8; (cw * ch * 4) as usize];
+            let wx0 = ((scr_w as i32 - cw as i32) / 2).max(0) as u32;
+            for y in 0..ch {
+                let wy = y.min(scr_h - 1);
+                for x in 0..cw {
+                    let wx = (wx0 + x).min(scr_w - 1);
+                    let wi = ((wy * scr_w + wx) * 3) as usize;
+                    let oi = ((y * cw + x) * 4) as usize;
+                    out[oi] = wp_rgb[wi]; out[oi + 1] = wp_rgb[wi + 1]; out[oi + 2] = wp_rgb[wi + 2]; out[oi + 3] = 255;
+                }
+            }
+            for y in 0..lh3 {
+                for x in 0..lw {
+                    let pi = ((y * lw + x) * 4) as usize;
+                    let oi = (((y + pad) * cw + (x + pad)) * 4) as usize;
+                    let inv = 1.0 - panel[pi + 3] as f32 / 255.0;
+                    out[oi] = (panel[pi + 2] as f32 + out[oi] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out[oi + 1] = (panel[pi + 1] as f32 + out[oi + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out[oi + 2] = (panel[pi] as f32 + out[oi + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out[oi + 3] = 255;
+                }
+            }
+            save_png(&out_dir.join("launcher-3rows.png"), cw, ch, &out);
+
+            let ldata0 = crate::launcher_panel::LauncherData { query: "zzz".to_string(), apps: vec![], selected: 0, offset: 0 };
+            let lh0 = crate::launcher_panel::height_for_count(0);
+            let mut panel0 = vec![0u8; (lw * lh0 * 4) as usize];
+            crate::launcher_panel::draw_launcher_panel_with_data(&mut panel0, lw, lh0, font, icon_font.as_ref(), &ldata0, (0.0, 0.0));
+            let (cw0, ch0) = (lw + pad * 2, lh0 + pad * 2);
+            let mut out0 = vec![0u8; (cw0 * ch0 * 4) as usize];
+            for y in 0..ch0 {
+                let wy = y.min(scr_h - 1);
+                for x in 0..cw0 {
+                    let wx = (wx0 + x).min(scr_w - 1);
+                    let wi = ((wy * scr_w + wx) * 3) as usize;
+                    let oi = ((y * cw0 + x) * 4) as usize;
+                    out0[oi] = wp_rgb[wi]; out0[oi + 1] = wp_rgb[wi + 1]; out0[oi + 2] = wp_rgb[wi + 2]; out0[oi + 3] = 255;
+                }
+            }
+            for y in 0..lh0 {
+                for x in 0..lw {
+                    let pi = ((y * lw + x) * 4) as usize;
+                    let oi = (((y + pad) * cw0 + (x + pad)) * 4) as usize;
+                    let inv = 1.0 - panel0[pi + 3] as f32 / 255.0;
+                    out0[oi] = (panel0[pi + 2] as f32 + out0[oi] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out0[oi + 1] = (panel0[pi + 1] as f32 + out0[oi + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out0[oi + 2] = (panel0[pi] as f32 + out0[oi + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    out0[oi + 3] = 255;
+                }
+            }
+            save_png(&out_dir.join("launcher-0rows.png"), cw0, ch0, &out0);
+        }
         composite_panel("power-2x", IslandState::Power, 1);
         composite_panel("clipboard-2x", IslandState::Clipboard, 1);
 
@@ -11812,6 +12776,31 @@ mod iter136_tests {
             }
         }
         save_png(&out_dir.join("collapsed-bright.png"), 300, 140, &bright_out);
+    }
+
+    #[test]
+    fn lock_and_motion_settings_are_live_config_values() {
+        let c = parse_config("anim_ms=320
+motion_energy=80
+menu_dwell_sec=0
+lock_dim=64
+lock_clock_size=240
+lock_show_date=0
+lock_show_hint=0
+");
+        assert_eq!(c.anim_ms, 320);
+        assert_eq!(c.motion_energy, 80);
+        assert_eq!(c.menu_dwell_sec, 0);
+        assert_eq!(c.lock_dim, 64);
+        assert_eq!(c.lock_clock_size, 240);
+        assert!(!c.lock_show_date);
+        assert!(!c.lock_show_hint);
+    }
+
+    #[test]
+    fn lock_preview_never_downscales_and_upscales() {
+        assert_eq!(preview_size((1504, 1002)), (1504, 1002));
+        assert_eq!(preview_size((2256, 1504)), (2256, 1504));
     }
 
 }

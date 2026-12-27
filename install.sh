@@ -36,6 +36,7 @@ fi
 cd "$INSTALL_DIR"
 echo "==> Building binaries"
 ./build.sh
+install -m 755 "$INSTALL_DIR/target/release/dynamite-rust" "$INSTALL_DIR/dynamite-rust"
 
 echo "==> Installing MangoWM bindings, layer rules, and autostart"
 ./deploy/install.sh

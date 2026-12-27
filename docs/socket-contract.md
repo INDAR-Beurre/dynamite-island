@@ -4,6 +4,12 @@
 datagram. A separate live binary depends on these exact literals, so a fixer
 must treat them as a frozen public API.
 
+## Lock screen and power
+
+* Both `lock` and `lockscreen` start the authenticated desktop locker. Never send them in panel benchmarks.
+* `lock-preview` shows the visual preview for six seconds. `unlock` only dismisses that preview. It has no effect on the authenticated locker.
+* `caffeine8-on` and `caffeine8-off` request a session-only lid and idle override. Read `$XDG_RUNTIME_DIR/dynamite-caffeine8.status` for `off`, `starting`, `on` or `unavailable`. `caffeine8-status` refreshes the file. The island releases its inhibitors on exit.
+
 ## The external producer
 
 `tools/dictation/` builds `static-dictation`, the dictation tool the user asked

@@ -1270,65 +1270,127 @@ fn clock_ink(
 /// aspect-cropped to the output by the caller; pass None and the screen
 /// is opaque black behind the scrim instead. A wrong-length slice is
 /// ignored (black fallback) rather than panicking.
-pub fn draw_lockscreen(
+pub fn draw_lock_background(
     canvas: &mut [u8],
     w: u32,
     h: u32,
-    font: &Font,
-    shared_icon_font: Option<&Font>,
     wallpaper: Option<&[u8]>,
+    dim_percent: u32,
+    scrim: f32,
+) {
+    let dim = (dim_percent.min(88) as f32 / 100.0 * scrim.clamp(0.0, 1.0)).clamp(0.0, 0.88);
+    let valid = wallpaper.filter(|wp| wp.len() == (w * h * 4) as usize);
+    let Some(wp) = valid else {
+        canvas.fill(0);
+        for alpha in canvas.chunks_exact_mut(4) { alpha[3] = 255; }
+        return;
+    };
+    let row = (w * 4) as usize;
+    for y in 0..h as usize {
+        let veil = veil_alpha(y as f32 + 0.5, h as f32);
+        let keep = ((1.0 - dim) * (1.0 - veil * 0.72) * 256.0).round() as u32;
+        let src = &wp[y * row..(y + 1) * row];
+        let dst = &mut canvas[y * row..(y + 1) * row];
+        for x in 0..w as usize {
+            let i = x * 4;
+            dst[i] = ((src[i + 2] as u32 * keep + 128) >> 8) as u8;
+            dst[i + 1] = ((src[i + 1] as u32 * keep + 128) >> 8) as u8;
+            dst[i + 2] = ((src[i] as u32 * keep + 128) >> 8) as u8;
+            dst[i + 3] = 255;
+        }
+    }
+}
+
+fn fill_round_alpha(
+    canvas: &mut [u8], w: u32, h: u32, rect: Rect, radius: f32,
+    rgb: (u8, u8, u8), alpha: f32,
+) {
+    let x0 = rect.x.floor().max(0.0) as i32;
+    let y0 = rect.y.floor().max(0.0) as i32;
+    let x1 = (rect.x + rect.w).ceil().min(w as f32) as i32;
+    let y1 = (rect.y + rect.h).ceil().min(h as f32) as i32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let cov = rounded_rect_alpha(
+                x as f32 + 0.5 - rect.x, y as f32 + 0.5 - rect.y,
+                rect.w, rect.h, radius,
+            );
+            if cov > 0.0 { blend_px(canvas, w, h, x, y, rgb, cov * alpha); }
+        }
+    }
+}
+
+fn draw_unlock_field(
+    canvas: &mut [u8], w: u32, h: u32, font: &Font,
+    shared_icon_font: Option<&Font>, data: &LockscreenData, s: f32,
+    show_hint: bool,
+) {
+    let fw = (360.0 * s).min(w as f32 - 32.0);
+    let fh = 58.0 * s;
+    let rect = Rect::new((w as f32 - fw) / 2.0, h as f32 - 118.0 * s, fw, fh);
+    // A crisp, restrained glass edge. No backdrop blur, so every edge and
+    // glyph stays sharp and a lock frame does not allocate a blur buffer.
+    fill_round_alpha(canvas, w, h, rect, fh / 2.0, (245, 248, 255), 0.15);
+    let inner = Rect::new(rect.x + 1.2 * s, rect.y + 1.2 * s, rect.w - 2.4 * s, rect.h - 2.4 * s);
+    fill_round_alpha(canvas, w, h, inner, fh / 2.0 - 1.2 * s, (14, 16, 20), 0.82);
+    let icon_x = rect.x + 36.0 * s;
+    draw_lock_glyph(canvas, w, h, shared_icon_font, icon_x, rect.cy(), 21.0 * s);
+    if data.wrong_password {
+        draw_text(canvas, w, h, font, "Try again", 18.0 * s,
+                  icon_x + 26.0 * s, rect.y + 16.0 * s, (255, 171, 171), false, 0.96);
+    } else if data.dots > 0 {
+        let d = 8.0 * s;
+        let pitch = 14.0 * s;
+        let total = (data.dots as f32 - 1.0) * pitch;
+        let mut x = rect.cx() - total / 2.0;
+        for _ in 0..data.dots {
+            fill_circle(canvas, w, h, x, rect.cy(), d / 2.0, C_WHITE);
+            x += pitch;
+        }
+    } else if show_hint {
+        draw_text(canvas, w, h, font, "Touch or type to unlock", 18.0 * s,
+                  icon_x + 26.0 * s, rect.y + 16.0 * s, (244, 246, 250), false, 0.92);
+    }
+}
+
+/// Fullscreen lock frame, native logical pixels. The wallpaper is dimmed
+/// directly into the frame and the clock is rasterised once at its real
+/// output size. No full-frame blur cache is retained, which keeps the lock
+/// crisp and avoids the old multi-megabyte material buffers.
+pub fn draw_lockscreen(
+    canvas: &mut [u8], w: u32, h: u32, font: &Font,
+    shared_icon_font: Option<&Font>, wallpaper: Option<&[u8]>,
     data: &LockscreenData,
 ) {
-    let s = scale(h);
+    let c = crate::CONFIG.read().unwrap();
+    let dim = c.lock_dim;
+    let clock_px = c.lock_clock_size as f32 * h as f32 / 1002.0;
+    let show_date = c.lock_show_date;
+    let show_hint = c.lock_show_hint;
+    drop(c);
     let anim = data.anim;
-    let l = lockscreen_layout(w, h, data.dots, font, &data.time_hhmm);
+    draw_lock_background(canvas, w, h, wallpaper, dim, anim.scrim);
 
-    // --- (1) Registered wallpaper + (2) vertical veil + (3) clock. ---
-    // Registration (1.030x about centre) and the material blur are the same
-    // for every frame of a lock, so both are cached (see with_lock_materials):
-    // measured 252 ms cold / 99 ms warm before the cache, 79 ms of which was
-    // registration on EVERY frame.
-    let src: Option<&[u8]> = match wallpaper {
-        Some(wp) if wp.len() == (w * h * 4) as usize => Some(wp),
-        _ => None,
-    };
+    let s = h as f32 / 1002.0;
     let cx = w as f32 / 2.0;
-    let px = CLOCK_PX_FRAC * h as f32;
-    let mask = rasterize_clock(font, &data.time_hhmm, px);
-
-    let clock_block = match src {
-        Some(wp) => with_lock_materials(w, h, wp, |reg, blurred| {
-            paint_backdrop(canvas, w, h, reg, &anim);
-            clock_ink(canvas, w, h, &mask, &anim, s, Some(blurred))
-        })
-        .unwrap_or_else(|| {
-            // Mutex poisoned: still draw something rather than a blank
-            // screen: the veil over black plus a white clock.
-            paint_backdrop_black(canvas, w, h);
-            clock_ink(canvas, w, h, &mask, &anim, s, None)
-        }),
-        None => {
-            drop_lock_materials();
-            paint_backdrop_black(canvas, w, h);
-            clock_ink(canvas, w, h, &mask, &anim, s, None)
-        }
-    };
-
-    // --- (4) Lock pill (idle glyph / typing dots / wrong offset). ---
-    draw_lock_pill(canvas, w, h, shared_icon_font, data, s);
-
-    // --- (5) Date line — NOT in the video; drawn only if requested. ---
-    if let Some(date) = &data.date_line {
-        draw_text_centred(
-            canvas, w, h, font, date, DATE_LINE_PX_1080 * s,
-            cx, clock_block.y + clock_block.h + DATE_LINE_GAP_1080 * s,
-            C_WHITE, false, 0.8,
-        );
+    let px = (clock_px * anim.clock_scale).max(1.0);
+    let cy = h as f32 * 0.415 + anim.clock_dy;
+    // Inter's baseline sits about 0.969 em below the top of its line box;
+    // centring on the cap-height midpoint puts the visual clock exactly on
+    // cy. The date starts below the real glyph baseline, never behind it.
+    let y_top = cy - px * 0.605;
+    if anim.clock_opacity > 0.0 {
+        draw_text_centred(canvas, w, h, font, &data.time_hhmm, px, cx, y_top,
+                          C_WHITE, true, anim.clock_opacity * 0.97);
     }
-
-    // Silence unused-layout warnings in builds that only call this fn:
-    // `l` documents the auditable layout (see lockscreen_layout).
-    let _ = l;
+    if show_date {
+        if let Some(date) = &data.date_line {
+            draw_text_centred(canvas, w, h, font, date, 20.5 * s, cx,
+                              y_top + px * 0.969 + 16.0 * s, (242, 244, 248),
+                              false, anim.clock_opacity * 0.86);
+        }
+    }
+    draw_unlock_field(canvas, w, h, font, shared_icon_font, data, s, show_hint);
 }
 
 // ---------------------------------------------------------------------------
@@ -1654,6 +1716,23 @@ mod tests {
         // Centre is a fixed point.
         assert!((cx + (cx - cx) / LOCK_ZOOM - cx).abs() < 1e-6);
     }
+    #[test]
+    fn native_background_is_crisp_dimmed_rgba() {
+        let (w, h) = (16u32, 8u32);
+        let mut wp = vec![0u8; (w * h * 4) as usize];
+        for (i, px) in wp.chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[(i % 255) as u8, 180, 80, 255]);
+        }
+        let mut canvas = vec![0u8; wp.len()];
+        draw_lock_background(&mut canvas, w, h, Some(&wp), 50, 1.0);
+        assert!(canvas.chunks_exact(4).all(|p| p[3] == 255));
+        // BGRA output, no blur buffer, and the dimmed result stays sharp.
+        assert!(canvas[0] < 100 && canvas[2] < 200);
+        let top = canvas[2] as u16;
+        let mid = canvas[(h as usize / 2 * w as usize) * 4 + 2] as u16;
+        assert!(mid > top, "vertical veil should be lighter in the plateau");
+    }
+
 }
 
 

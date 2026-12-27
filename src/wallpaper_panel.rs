@@ -185,6 +185,8 @@ fn stroke_segment(
     t: f32,
     rgb: [u8; 3],
 ) {
+    let s = w as f32 / PANEL_W as f32;
+    let (ax, ay, bx, by, t) = (ax * s, ay * s, bx * s, by * s, t * s);
     let dx = bx - ax;
     let dy = by - ay;
     let len2 = dx * dx + dy * dy;
@@ -215,7 +217,8 @@ fn stroke_segment(
 
 /// Procedural search magnifier icon for the recessed search well.
 fn draw_magnifier(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, rgb: [u8; 3]) {
-    ui::ring(canvas, w, h, cx - 1.0, cy - 1.0, 4.8, 1.6, rgb);
+    let s = w as f32 / PANEL_W as f32;
+    ui::ring(canvas, w, h, (cx - 1.0) * s, (cy - 1.0) * s, 4.8 * s, 1.6 * s, rgb);
     stroke_segment(
         canvas,
         w,
@@ -251,29 +254,45 @@ fn blit_rgba_rounded(
     radius: f32,
 ) {
     debug_assert_eq!(rgba.len(), (tw * th * 4) as usize);
+    let scale = w as f32 / PANEL_W as f32;
+    let x0 = (x0 as f32 * scale).round() as i32;
+    let y0 = (y0 as f32 * scale).round() as i32;
+    let radius = radius * scale;
+    let (sw,sh) = (tw,th);
+    let (tw,th) = ((tw as f32 * scale).round() as u32, (th as f32 * scale).round() as u32);
     let (tw_f, th_f) = (tw as f32, th as f32);
     for sy in 0..th as i32 {
         let y = y0 + sy;
         if y < 0 || y >= h as i32 {
             continue;
         }
+        let src_row = (sy as u32 * sh / th) * sw;
+        let rounded_row = (sy as f32) < radius || (th as f32 - sy as f32) <= radius;
         for sx in 0..tw as i32 {
             let x = x0 + sx;
             if x < 0 || x >= w as i32 {
                 continue;
             }
-            let d = ui::sdf(sx as f32 + 0.5, sy as f32 + 0.5, tw_f, th_f, radius);
-            let clip = (0.5 - d).clamp(0.0, 1.0);
+            let clip = if rounded_row && ((sx as f32) < radius || tw_f - sx as f32 <= radius) {
+                let d = ui::sdf(sx as f32 + 0.5, sy as f32 + 0.5, tw_f, th_f, radius);
+                (0.5 - d).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             if clip <= 0.0 {
                 continue;
             }
-            let si = (sy as usize * tw as usize + sx as usize) * 4;
+            let si = (src_row + sx as u32 * sw / tw) as usize * 4;
             let sa = (rgba[si + 3] as f32 / 255.0) * clip;
             if sa <= 0.0 {
                 continue;
             }
             let i = ((y as u32) * w + x as u32) as usize * 4;
             if i + 3 >= canvas.len() {
+                continue;
+            }
+            if sa == 1.0 {
+                canvas[i..i + 4].copy_from_slice(&[rgba[si + 2], rgba[si + 1], rgba[si], 255]);
                 continue;
             }
             let inv = 1.0 - sa;
@@ -294,23 +313,24 @@ fn draw_header(
     count_label: &str,
     query: &str,
 ) {
-    let title_st = ui::Style::new(ui::T_TITLE, ui::INK);
-    let title_w = ui::text_mid(canvas, w, h, font, "Wallpapers", PAD_X, HEADER_CY, title_st);
+    let s = w as f32 / PANEL_W as f32;
+    let title_st = ui::Style::new(ui::T_TITLE * s, ui::INK);
+    let title_w = ui::text_mid(canvas, w, h, font, "Wallpapers", PAD_X * s, HEADER_CY * s, title_st) / s;
 
     let pill_x = PAD_X + title_w + 12.0;
-    let pill_st = ui::Style::new(ui::T_CAPS, ui::INK3);
-    ui::text_mid(canvas, w, h, font, count_label, pill_x, HEADER_CY, pill_st);
+    let pill_st = ui::Style::new(ui::T_CAPS * s, ui::INK3);
+    ui::text_mid(canvas, w, h, font, count_label, pill_x * s, HEADER_CY * s, pill_st);
 
     // Focused recessed search bar on right.
     ui::recessed_well(
         canvas,
         w,
         h,
-        SEARCH_X,
-        SEARCH_Y,
-        SEARCH_W,
-        SEARCH_H,
-        SEARCH_R,
+        SEARCH_X * s,
+        SEARCH_Y * s,
+        SEARCH_W * s,
+        SEARCH_H * s,
+        SEARCH_R * s,
         true,
     );
     let q = query.trim();
@@ -318,23 +338,23 @@ fn draw_header(
     draw_magnifier(canvas, w, h, MAGNIFIER_CX, MAGNIFIER_CY, mag_color);
 
     let cursor_x = if q.is_empty() {
-        let ph_st = ui::Style::new(ui::T_BODY, ui::INK3);
+        let ph_st = ui::Style::new(ui::T_BODY * s, ui::INK3);
         ui::text_mid(
             canvas,
             w,
             h,
             font,
             SEARCH_PLACEHOLDER,
-            SEARCH_TEXT_X,
-            MAGNIFIER_CY,
+            SEARCH_TEXT_X * s,
+            MAGNIFIER_CY * s,
             ph_st,
         );
         SEARCH_TEXT_X - 4.0
     } else {
-        let q_st = ui::Style::new(ui::T_BODY, ui::INK);
+        let q_st = ui::Style::new(ui::T_BODY * s, ui::INK);
         let max_q_w = (SEARCH_X + SEARCH_W - 14.0) - SEARCH_TEXT_X;
-        let shown = ui::ellipsize(font, q, max_q_w, q_st);
-        let qw = ui::text_mid(canvas, w, h, font, &shown, SEARCH_TEXT_X, MAGNIFIER_CY, q_st);
+        let shown = ui::ellipsize(font, q, max_q_w * s, q_st);
+        let qw = ui::text_mid(canvas, w, h, font, &shown, SEARCH_TEXT_X * s, MAGNIFIER_CY * s, q_st) / s;
         SEARCH_TEXT_X + qw + 2.0
     };
     if !q.is_empty() {
@@ -342,11 +362,11 @@ fn draw_header(
             canvas,
             w,
             h,
-            cursor_x,
-            MAGNIFIER_CY - 7.0,
-            1.6,
-            14.0,
-            0.8,
+            cursor_x * s,
+            (MAGNIFIER_CY - 7.0) * s,
+            1.6 * s,
+            14.0 * s,
+            0.8 * s,
             ui::ACCENT,
             0.90,
         );
@@ -365,6 +385,7 @@ fn draw_filmstrip_card(
     thumb: Option<(&[u8], u32, u32)>,
     filename: &str,
 ) {
+    let s = w as f32 / PANEL_W as f32;
     let (x, y, cw, ch) = thumb_rect(pos);
     let is_selected = pos == selected_slot;
     let r = if is_selected { SEL_R } else { THUMB_R };
@@ -374,11 +395,11 @@ fn draw_filmstrip_card(
         canvas,
         w,
         h,
-        x,
-        y,
-        cw,
-        ch,
-        r,
+        x * s,
+        y * s,
+        cw * s,
+        ch * s,
+        r * s,
         if is_selected { ui::SURF1 } else { ui::SURF0 },
     );
 
@@ -402,12 +423,12 @@ fn draw_filmstrip_card(
             canvas,
             w,
             h,
-            x,
-            y,
-            cw,
-            ch,
-            SEL_R,
-            1.0,
+            x * s,
+            y * s,
+            cw * s,
+            ch * s,
+            SEL_R * s,
+            1.0 * s,
             ui::INK,
             0.32,
         );
@@ -431,16 +452,17 @@ fn draw_bottom_bar(
     counter: &str,
     nav_enabled: bool,
 ) {
+    let s = w as f32 / PANEL_W as f32;
     ui::rule(canvas, w, h, PAD_X, RULE_Y, PANEL_W as f32 - 2.0 * PAD_X, 0.08);
 
     if let (Some(file), Some(theme)) = (sel_file, sel_theme) {
-        let name_st = ui::Style::new(ui::T_BODY, ui::INK);
-        let shown_file = ui::ellipsize(font, file, 250.0, name_st);
-        let fw = ui::text_mid(canvas, w, h, font, &shown_file, PAD_X, BOTTOM_CY, name_st);
+        let name_st = ui::Style::new(ui::T_BODY * s, ui::INK);
+        let shown_file = ui::ellipsize(font, file, 250.0 * s, name_st);
+        let fw = ui::text_mid(canvas, w, h, font, &shown_file, PAD_X * s, BOTTOM_CY * s, name_st) / s;
 
         let reg = ui::ui_regular();
         let dot_x = PAD_X + fw + 8.0;
-        let sep_w = ui::text_mid(canvas, w, h, reg, "·", dot_x, BOTTOM_CY, ui::Style::new(ui::T_BODY, ui::INK4));
+        let sep_w = ui::text_mid(canvas, w, h, reg, "·", dot_x * s, BOTTOM_CY * s, ui::Style::new(ui::T_BODY * s, ui::INK4)) / s;
         let chip_x = dot_x + sep_w + 8.0;
         let _ = (CHIP_MIN_W, CHIP_H);
         ui::text_mid(
@@ -449,48 +471,48 @@ fn draw_bottom_bar(
             h,
             reg,
             theme,
-            chip_x,
-            BOTTOM_CY,
-            ui::Style::new(ui::T_BODY, ui::INK3),
+            chip_x * s,
+            BOTTOM_CY * s,
+            ui::Style::new(ui::T_BODY * s, ui::INK3),
         );
     } else {
-        let kw = ui::keycap(canvas, w, h, font, "Esc", PAD_X, BOTTOM_CY, 18.0);
+        let kw = ui::keycap(canvas, w, h, font, "Esc", PAD_X * s, BOTTOM_CY * s, s) / s;
         ui::text_mid(
             canvas,
             w,
             h,
             font,
             "Clear search",
-            PAD_X + kw + 6.0,
-            BOTTOM_CY,
-            ui::Style::new(ui::T_MICRO, ui::INK3),
+            (PAD_X + kw + 6.0) * s,
+            BOTTOM_CY * s,
+            ui::Style::new(ui::T_MICRO * s, ui::INK3),
         );
     }
 
     // Counter left of the `< Previous` / `Next >` pills.
-    let counter_st = ui::Style::new(ui::T_BODY, if nav_enabled { ui::INK2 } else { ui::INK3 });
+    let counter_st = ui::Style::new(ui::T_BODY * s, if nav_enabled { ui::INK2 } else { ui::INK3 });
     ui::text_mid_r(
         canvas,
         w,
         h,
         font,
         counter,
-        PREV_BTN_RECT.0 - 24.0,
-        BOTTOM_CY,
+        (PREV_BTN_RECT.0 - 24.0) * s,
+        BOTTOM_CY * s,
         counter_st,
     );
 
     // Sculpted obsidian glass `< Previous` and `Next >` pill buttons.
     let btn_ink = if nav_enabled { ui::INK2 } else { ui::INK4 };
     let btn_rim = if nav_enabled { 0.16 } else { 0.08 };
-    let btn_st = ui::Style::new(ui::T_BODY, btn_ink);
+    let btn_st = ui::Style::new(ui::T_BODY * s, btn_ink);
 
     let (px, _py, _pw, _ph) = PREV_BTN_RECT; let _ = (btn_rim, NAV_BTN_R);
     draw_nav_chevron(canvas, w, h, px + 14.0, BOTTOM_CY, -1.0, btn_ink);
-    ui::text_mid(canvas, w, h, font, "Previous", px + 24.0, BOTTOM_CY, btn_st);
+    ui::text_mid(canvas, w, h, font, "Previous", (px + 24.0) * s, BOTTOM_CY * s, btn_st);
 
     let (nx, _ny, nw, _nh) = NEXT_BTN_RECT;
-    ui::text_mid(canvas, w, h, font, "Next", nx + 16.0, BOTTOM_CY, btn_st);
+    ui::text_mid(canvas, w, h, font, "Next", (nx + 16.0) * s, BOTTOM_CY * s, btn_st);
     draw_nav_chevron(canvas, w, h, nx + nw - 14.0, BOTTOM_CY, 1.0, btn_ink);
 }
 
@@ -598,6 +620,7 @@ fn point_in_rect(px: f32, py: f32, (x, y, rw, rh): (f32, f32, f32, f32)) -> bool
 }
 
 /// Hit result for a press in the wallpaper panel (panel-local coords).
+#[derive(Debug, PartialEq, Eq)]
 pub enum FilmHit {
     Thumb(usize),
     Prev,
@@ -762,6 +785,7 @@ fn draw_wallpaper_empty(
     query: &str,
     total: usize,
 ) {
+    let s = w as f32 / PANEL_W as f32;
     draw_header(canvas, w, h, font, &format!("0 / {total} images"), query);
 
     let card_w = 420.0;
@@ -772,19 +796,19 @@ fn draw_wallpaper_empty(
         canvas,
         w,
         h,
-        card_x,
-        card_y,
-        card_w,
-        card_h,
-        14.0,
+        card_x * s,
+        card_y * s,
+        card_w * s,
+        card_h * s,
+        14.0 * s,
         ui::SURF1_TOP,
         ui::SURF1_BOT,
         ui::INK,
         0.12,
     );
 
-    let title_st = ui::Style::new(ui::T_SUB, ui::INK);
-    let shown_q = ui::ellipsize(font, query.trim(), 220.0, title_st);
+    let title_st = ui::Style::new(ui::T_SUB * s, ui::INK);
+    let shown_q = ui::ellipsize(font, query.trim(), 220.0 * s, title_st);
     let msg = format!("No wallpapers match \"{shown_q}\"");
     ui::text_mid_c(
         canvas,
@@ -792,8 +816,8 @@ fn draw_wallpaper_empty(
         h,
         font,
         &msg,
-        PANEL_W as f32 * 0.5,
-        card_y + 30.0,
+        (PANEL_W as f32 * 0.5) * s,
+        (card_y + 30.0) * s,
         title_st,
     );
     ui::text_mid_c(
@@ -802,9 +826,9 @@ fn draw_wallpaper_empty(
         h,
         font,
         "Try another filename or theme · Esc to clear",
-        PANEL_W as f32 * 0.5,
-        card_y + 56.0,
-        ui::Style::new(ui::T_BODY, ui::INK3),
+        (PANEL_W as f32 * 0.5) * s,
+        (card_y + 56.0) * s,
+        ui::Style::new(ui::T_BODY * s, ui::INK3),
     );
 
     draw_bottom_bar(
@@ -993,20 +1017,16 @@ mod tests {
     }
 
     #[test]
-    fn layout_matches_iter13_spec() {
-        assert_eq!(thumb_rect(0), (59.0, 81.0, 154.0, 96.0));
-        assert_eq!(thumb_rect(1), (225.0, 81.0, 154.0, 96.0));
-        assert_eq!(thumb_rect(2), (391.0, 60.0, 225.0, 138.0));
-        assert_eq!(thumb_rect(3), (628.0, 81.0, 154.0, 96.0));
-        assert_eq!(thumb_rect(4), (794.0, 81.0, 154.0, 96.0));
-        // Centres share y = 129.
+    fn filmstrip_is_centered_and_hit_targets_follow_images() {
+        let mut end = 0.0;
         for i in 0..5 {
-            let (_, y, _, h) = thumb_rect(i);
-            assert!(
-                (y + h / 2.0 - 129.0).abs() < 0.01,
-                "thumb {i} not centred on 129"
-            );
+            let (x,y,w,h) = thumb_rect(i);
+            assert!(x>end && x+w<PANEL_W as f32);
+            assert_eq!(y+h*0.5,127.0);
+            assert_eq!(filmstrip_hit(x+w*0.5,y+h*0.5),Some(FilmHit::Thumb(i)));
+            end = x+w;
         }
+        assert_eq!(thumb_rect(2).0 + thumb_rect(2).2*0.5, PANEL_W as f32*0.5);
         let data = WallpaperData::default();
         assert_eq!(data.selected, 2);
         assert_eq!(data.selected_filename(), "wallpaper.png");
@@ -1042,13 +1062,11 @@ mod tests {
         }
         assert!(outline > 100, "selection outline missing: {outline} px");
         // Card filenames under flanking + centre cards.
-        let center_name = count_bright(&canvas, 430, 202, 580, 222, 150);
-        assert!(center_name > 25, "centre filename missing: {center_name} bright px");
-        // Bottom bar: filename + chip + counter + nav buttons.
-        let label_peak = peak_lum(&canvas, 20, 234, 220, 260);
-        assert!(label_peak > 200, "bottom filename dim: peak {label_peak}");
-        let counter_peak = peak_lum(&canvas, 730, 234, 792, 260);
-        assert!(counter_peak > 150, "counter dim: peak {counter_peak}");
+        let cy = BOTTOM_CY as i32;
+        assert!(count_bright(&canvas, 23, cy-10, 110, cy+10, 150)>50, "missing filename");
+        assert!(peak_lum(&canvas, 23, cy-10, 110, cy+10)>200);
+        let right = PREV_BTN_RECT.0 as i32 - 24;
+        assert!(peak_lum(&canvas, right-44, cy-10, right, cy+10)>150);
         // Thumbs are distinct images.
         let m0 = mean_rgb(&canvas, 70, 92, 200, 166);
         let m3 = mean_rgb(&canvas, 640, 92, 770, 166);

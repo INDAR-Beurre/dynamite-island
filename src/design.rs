@@ -62,26 +62,6 @@ pub fn ui_regular() -> &'static fontdue::Font {
     })
 }
 
-/// Draw a real whisper-subtle 1 px horizontal hairline divider.
-pub fn rule_live(canvas: &mut [u8], w: u32, h: u32, x: f32, y: f32, len: f32, alpha: f32) {
-    if len <= 0.0 || alpha <= 0.0 {
-        return;
-    }
-    let p = palette();
-    let rgb = if p.is_obsidian { [255, 255, 255] } else { p.foreground };
-    fill_rr_alpha(canvas, w, h, x, y, len, 1.0, 0.0, rgb, alpha);
-}
-
-/// Draw a real whisper-subtle 1 px vertical hairline divider.
-pub fn vrule_live(canvas: &mut [u8], w: u32, h: u32, x: f32, y: f32, len: f32, alpha: f32) {
-    if len <= 0.0 || alpha <= 0.0 {
-        return;
-    }
-    let p = palette();
-    let rgb = if p.is_obsidian { [255, 255, 255] } else { p.foreground };
-    fill_rr_alpha(canvas, w, h, x, y, 1.0, len, 0.0, rgb, alpha);
-}
-
 /// Flush 6-swatch architectural spectrum bar (edge-to-edge chips, exact RGB).
 /// Inspired by Pantone / Japanese print chips — zero floating polka dots.
 #[allow(clippy::too_many_arguments)]
@@ -338,7 +318,9 @@ pub fn material(canvas: &mut [u8], w: u32, h: u32, radius: f32, s: f32) {
     let alpha_mul = if p.is_obsidian { 1.0 } else { p.border_alpha };
     for y in 0..h {
         let ly = (y as f32 + 0.5) / s;
-        for x in 0..w {
+        let edge = ((radius + 1.5) * s).ceil() as u32;
+        let skip = if ly > 1.5 && ly < hf - 1.5 && w > 2 * edge { edge..w-edge } else { w..w };
+        for x in (0..skip.start).chain(skip.end..w) {
             let i = ((y * w + x) * 4) as usize;
             let a_byte = canvas[i + 3];
             if a_byte == 0 {
@@ -369,8 +351,14 @@ pub fn obsidian_capsule(canvas: &mut [u8], w: u32, h: u32, radius: f32) {
     let p = palette();
     let bg = p.background;
     let surf_a = if h <= 36 { p.pill_alpha } else { p.panel_alpha };
+    // Constant premultiplied interior. Only the four corners need a distance test.
+    let solid = [bg[2], bg[1], bg[0], 255].map(|v| (v as f32 * surf_a).round() as u8);
+    let edge = (radius.ceil() as u32).min(w/2).min(h/2);
     for y in 0..h {
-        for x in 0..w {
+        let row = &mut canvas[(y*w*4) as usize..((y+1)*w*4) as usize];
+        for px in row.chunks_exact_mut(4) { px.copy_from_slice(&solid); }
+        if y >= edge && y < h-edge { continue; }
+        for x in (0..edge).chain(w-edge..w) {
             let d = sdf(x as f32 + 0.5, y as f32 + 0.5, wf, hf, radius);
             let cov = (0.5 - d).clamp(0.0, 1.0);
             let a = cov * surf_a;
@@ -649,6 +637,10 @@ pub fn blend_px(canvas: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgb: [u8; 3],
     }
     let c = cov.clamp(0.0, 1.0);
     let i = ((y as u32 * w + x as u32) * 4) as usize;
+    if c >= 1.0 {
+        canvas[i..i+4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+        return;
+    }
     for k in 0..3 {
         let dst = canvas[i + k] as f32;
         canvas[i + k] = (rgb[2 - k] as f32 * c + dst * (1.0 - c)) as u8;
@@ -673,18 +665,7 @@ pub fn fill_rr(
     radius: f32,
     rgb: [u8; 3],
 ) {
-    let p = palette();
-    let rgb = resolve_rgb(rgb, &p);
-    let x0 = (x - 1.0).floor() as i32;
-    let x1 = (x + rw + 1.0).ceil() as i32;
-    let y0 = (y - 1.0).floor() as i32;
-    let y1 = (y + rh + 1.0).ceil() as i32;
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let d = sdf(px as f32 + 0.5 - x, py as f32 + 0.5 - y, rw, rh, radius);
-            blend(canvas, w, h, px, py, rgb, (0.5 - d).clamp(0.0, 1.0));
-        }
-    }
+    fill_rr_alpha(canvas, w, h, x, y, rw, rh, radius, rgb, 1.0);
 }
 
 /// Fill a rounded rect with alpha blending over the existing canvas.
@@ -706,16 +687,35 @@ pub fn fill_rr_alpha(
     }
     let p = palette();
     let rgb = resolve_rgb(rgb, &p);
-    let x0 = (x - 1.0).floor() as i32;
-    let x1 = (x + rw + 1.0).ceil() as i32;
-    let y0 = (y - 1.0).floor() as i32;
-    let y1 = (y + rh + 1.0).ceil() as i32;
+    let x0 = ((x - 1.0).floor() as i32).max(0);
+    let x1 = ((x + rw + 1.0).ceil() as i32).min(w as i32);
+    let y0 = ((y - 1.0).floor() as i32).max(0);
+    let y1 = ((y + rh + 1.0).ceil() as i32).min(h as i32);
+    // The flat centre of a card always has full shape coverage. Compute
+    // the blend once for pixels over the common opaque panel background.
+    let left = (x + radius.max(0.0)).ceil() as i32;
+    let right = (x + rw - radius.max(0.0)).floor() as i32;
+    let bg = [p.background[2], p.background[1], p.background[0], 255];
+    let mut solid = bg;
+    blend_px(&mut solid, 1, 1, 0, 0, rgb, alpha);
     for py in y0..y1 {
-        for px in x0..x1 {
+        let start = left.max(x0);
+        let end = right.min(x1);
+        let inner = start < end && py as f32 >= y && (py + 1) as f32 <= y + rh;
+        let (a, b) = if inner { (start, end) } else { (x1, x1) };
+        for px in (x0..a).chain(b..x1) {
             let d = sdf(px as f32 + 0.5 - x, py as f32 + 0.5 - y, rw, rh, radius);
-            let a = (0.5 - d).clamp(0.0, 1.0) * alpha;
-            if a > 0.0 {
-                blend(canvas, w, h, px, py, rgb, a);
+            blend(canvas, w, h, px, py, rgb, (0.5 - d).clamp(0.0, 1.0) * alpha);
+        }
+        if inner {
+            let offset = (py as usize * w as usize + a as usize) * 4;
+            let line = &mut canvas[offset..offset + (b - a) as usize * 4];
+            for px in line.chunks_exact_mut(4) {
+                if alpha >= 1.0 || px == bg {
+                    px.copy_from_slice(&solid);
+                } else {
+                    blend_px(px, 1, 1, 0, 0, rgb, alpha);
+                }
             }
         }
     }
@@ -778,8 +778,17 @@ pub fn stroke_rr(
     let y0 = (y - 1.0).floor() as i32;
     let y1 = (y + rh + 1.0).ceil() as i32;
     let half = stroke_w * 0.5;
+    let inset = radius.max(stroke_w + 1.0);
+    let left = (x + inset).ceil() as i32;
+    let right = (x + rw - inset).floor() as i32;
     for py in y0..y1 {
-        for px in x0..x1 {
+        let row = py as f32 + 0.5 - y;
+        let skip = if left < right && row > stroke_w + 0.5 && row < rh - stroke_w - 0.5 {
+            left..right
+        } else {
+            x1..x1
+        };
+        for px in (x0..skip.start).chain(skip.end..x1) {
             let d = sdf(px as f32 + 0.5 - x, py as f32 + 0.5 - y, rw, rh, radius);
             // Center the stroke half a stroke width inside the boundary.
             let ring_d = (d + half).abs() - half;
@@ -895,13 +904,13 @@ pub fn slider_bar(
 ) {
     let lv = level.clamp(0.0, 1.0);
     // Clean native capsule slider: smooth 6 px track + subtle circular thumb.
-    let track_h = (rh * 0.42).clamp(5.0, 6.0);
+    let track_h = rh * 0.46;
     let ty = y + rh * 0.5;
     let track_y = ty - track_h * 0.5;
     let r = track_h * 0.5;
     let p = palette();
     fill_rr_alpha(canvas, w, h, x, track_y, rw, track_h, r, p.foreground, 0.13);
-    let thumb_r = (track_h * 1.05).clamp(5.5, 6.5);
+    let thumb_r = (rh * 0.5).min(rw * 0.5);
     let tx = (x + thumb_r + (rw - thumb_r * 2.0).max(0.0) * lv)
         .clamp(x + thumb_r, x + rw - thumb_r);
     let fill_w = (tx - x).clamp(0.0, rw);
@@ -934,9 +943,9 @@ pub fn keycap(
     label: &str,
     x: f32,
     cy: f32,
-    _ch: f32,
+    scale: f32,
 ) -> f32 {
-    let st = Style::new(T_MICRO, INK2);
+    let st = Style::new(T_MICRO * scale, INK2);
     text_mid(canvas, w, h, font, label, x, cy, st)
 }
 
@@ -950,14 +959,14 @@ pub fn badge_r(
     label: &str,
     rx: f32,
     cy: f32,
-    _ch: f32,
+    scale: f32,
     _top: [u8; 3],
     _bot: [u8; 3],
     _ink: [u8; 3],
     _rim_rgb: [u8; 3],
     _rim_alpha: f32,
 ) -> f32 {
-    let st = Style::new(T_CAPS, INK3);
+    let st = Style::new(T_CAPS * scale, INK3);
     text_mid_r(canvas, w, h, font, label, rx, cy, st)
 }
 
@@ -1135,6 +1144,30 @@ pub fn icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_spans_match_per_pixel_coverage() {
+        let (w, h) = (48, 32);
+        let p = palette();
+        let bg = [p.background[2], p.background[1], p.background[0], 255];
+        for (x, y, rw, rh, r) in [(2.0, 3.0, 38.0, 20.0, 4.0),
+            (-1.5, 10.5, 50.0, 24.0, 16.0), (1.0, -0.5, 42.5, 5.5, 2.75)] {
+            for alpha in [0.04, 0.5, 1.0] {
+                let mut expected = bg.repeat((w * h) as usize);
+                expected[1000..2200].fill(0);
+                let mut actual = expected.clone();
+                fill_rr_alpha(&mut actual, w, h, x, y, rw, rh, r, INK, alpha);
+                for py in 0..h as i32 {
+                    for px in 0..w as i32 {
+                        let d = sdf(px as f32 + 0.5 - x, py as f32 + 0.5 - y, rw, rh, r);
+                        blend_px(&mut expected, w, h, px, py, resolve_rgb(INK, &p),
+                            (0.5 - d).clamp(0.0, 1.0) * alpha);
+                    }
+                }
+                assert!(actual == expected, "card at {x},{y}, alpha {alpha}");
+            }
+        }
+    }
 
     #[test]
     fn shade_profile_is_a_lit_top_edge() {
