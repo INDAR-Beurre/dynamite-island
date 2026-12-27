@@ -205,7 +205,7 @@ python3 scripts/stress/stress.py
 ## 📊 Measurement
 A release build ran on the Surface in an isolated 2256×1504 Wayland session at 150% scale. Peak sampled proportional memory (PSS) was **17.0 MB** during 384 rapid menu changes under CPU load at maximum geometry, motion and dwell settings. All 51 wheel events landed in order. The slowest of 957 instrumented menu draws took 5.75 ms. Draw time excludes compositor presentation.
 
-The full-screen preview peaked at **27.5 MB PSS** and settled near 7.2 MB after closing. Decoding a 4096×2477 progressive JPEG from a cold cache briefly reached **44.1 MB PSS** including the temporary decoder. These measurements use decimal MB. Settings and Hyprlock run separately. Actual usage depends on display size, image format, installed tools and content. There is no fixed memory cap.
+The full-screen preview peaked at **27.5 MB PSS** when opened from idle and **31.3 MB** when opened directly after rapid menu switching, then settled near 7.2–8.9 MB after closing. Decoding a 4096×2477 progressive JPEG from a cold cache briefly reached **57.0 MB PSS** including the temporary decoder while a menu was already open. These measurements use decimal MB. Settings and Hyprlock run separately. Actual usage depends on display size, image format, installed tools and content. There is no fixed memory cap.
 
 
 ---
