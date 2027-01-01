@@ -137,6 +137,7 @@ mod motion;
 mod styles;
 mod music_panel;
 mod power_panel;
+mod preview;
 mod selection; // iter39 a10: shared list-selection math (Launcher + Clipboard)
 mod theme_engine;
 mod theme_sync;
@@ -8998,9 +8999,16 @@ fn main() {
             }
         }
     }
+    if args.get(1).map(String::as_str) == Some("render") {
+        if let Err(message) = preview::cli(&args[2..]) {
+            eprintln!("dynamite-rust: {message}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if args.len() > 1 {
         let word = args[1].as_str();
-        let msg = if args.len() > 2 && (word == "theme" || word == "accent") {
+        let msg = if args.len() > 2 && matches!(word, "theme" | "accent" | "style" | "wallpaper") {
             Some(format!("{word}:{}", args[2]))
         } else if word.starts_with("hud_brightness:")
             || word.starts_with("hud_volume:")
@@ -9672,6 +9680,13 @@ fn main() {
                                 let _ = library::apply_theme(name.trim());
                                 load_config();
                                 state.draw_if_ready();
+                            } else if let Some(file) = word.strip_prefix("wallpaper:") {
+                                // Only what is in the library: the name is
+                                // looked up there, never used as a path.
+                                match library::manifest().and_then(|m| m.index_of_wallpaper(file.trim())) {
+                                    Some(i) => state.apply_wallpaper(i),
+                                    None => eprintln!("dynamite-rust: no wallpaper {file} in the library"),
+                                }
                             } else if let Some(hex) = word.strip_prefix("accent:") {
                                 let v = if hex.trim().eq_ignore_ascii_case("clear") { "" } else { hex.trim() };
                                 let _ = library::set_accent_override(v);

@@ -4,7 +4,7 @@ use super::*;
 use std::time::{Duration, Instant};
 
 // Palette changes must not land between two shots of the same still.
-static PALETTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static PALETTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const S: f32 = 1.0;
 
 /// Palettes at the edges of what a wallpaper gives: dark blue, black with a

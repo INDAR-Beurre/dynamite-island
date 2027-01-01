@@ -10,6 +10,12 @@ must treat them as a frozen public API.
 * `lock-preview` shows the visual preview for six seconds. `unlock` only dismisses that preview. It has no effect on the authenticated locker.
 * `caffeine8-on` and `caffeine8-off` request a session-only lid and idle override. Read `$XDG_RUNTIME_DIR/dynamite-caffeine8.status` for `off`, `starting`, `on` or `unavailable`. `caffeine8-status` refreshes the file. The island releases its inhibitors on exit.
 
+## Appearance
+
+* `theme:<name>`, `accent:<#rrggbb|clear>` and `style:<id|next|previous>` change the look. From a shell: `dynamite-rust theme|accent|style VALUE`.
+* `wallpaper:<file>` applies a wallpaper of the library by its file name, as if it was picked in the wallpaper menu. The name is looked up in the library and never used as a path. From a shell: `dynamite-rust wallpaper FILE`.
+* `dynamite-rust render [--pill WxH] [--12h|--24h] pill:STYLE|menu:STYLE …` is not a socket word. It draws previews without a running island and writes, for each, a line `NAME WIDTH HEIGHT` and then premultiplied BGRA pixels at 2x to stdout.
+
 ## The external producer
 
 `tools/dictation/` builds `static-dictation`, the dictation tool the user asked

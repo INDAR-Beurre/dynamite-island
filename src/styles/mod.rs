@@ -317,6 +317,19 @@ pub fn draw(canvas: &mut [u8], w: u32, h: u32, state: IslandState, font: &fontdu
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn ids() -> impl Iterator<Item = &'static str> { STYLES.iter().map(|s| s.id()) }
+
+/// The Control Center of the current style with `d` in it, at `s` times its
+/// size. None for Classic.
+pub fn control_center(d: &crate::controlcenter_panel::ControlCenterData, s: u32, font: &fontdue::Font, icons: Option<&fontdue::Font>) -> Option<(u32, u32, Vec<u8>)> {
+    let style = current()?;
+    let (w, h) = style.size(Panel::ControlCenter, 0);
+    let (w, h) = (w * s, h * s);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    draw_view(&mut px, w, h, style, Panel::ControlCenter, &View::ControlCenter(Cc::from(d, 1)), font, icons);
+    Some((w, h, px))
+}
+
 fn draw_view(canvas: &mut [u8], w: u32, h: u32, style: &dyn Style, panel: Panel, view: &View,
              font: &fontdue::Font, icons: Option<&fontdue::Font>) -> Vec<(Rect, Hit)> {
     crate::design::verbatim(|| {
@@ -406,3 +419,6 @@ pub fn track(which: u8) -> Option<Track> {
 
 #[cfg(test)]
 mod tests;
+/// Tests that choose a style or a palette take turns.
+#[cfg(test)]
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> { tests::PALETTE.lock().unwrap_or_else(|e| e.into_inner()) }
