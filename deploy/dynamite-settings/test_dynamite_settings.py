@@ -37,6 +37,9 @@ _SANDBOX = tempfile.mkdtemp(prefix="dynamite-settings-test-")
 os.makedirs(os.path.join(_SANDBOX, "run"), exist_ok=True)
 os.environ["HOME"] = _SANDBOX
 os.environ["XDG_CONFIG_HOME"] = os.path.join(_SANDBOX, ".config")
+# The screen is looked up in the runtime folder, so keep its full path.
+if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"):
+    os.environ["WAYLAND_DISPLAY"] = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
 os.environ["XDG_RUNTIME_DIR"] = os.path.join(_SANDBOX, "run")
 atexit.register(shutil.rmtree, _SANDBOX, True)
 
@@ -660,7 +663,7 @@ class TestLiveChanges(DsTestCase):
             self.assertEqual(ds.load_themes(), [])
 
 
-@unittest.skipUnless(ds.Gtk.init_check(), "needs a display")
+@unittest.skipUnless(ds.Gdk.Display.get_default(), "needs a display")
 class TestWindow(DsTestCase):
     """The real window, with a stand-in for the island's program."""
 
