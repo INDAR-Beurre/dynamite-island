@@ -9,7 +9,7 @@
 #   ~/.local/bin/dynamite-settings
 #   ~/.local/share/applications/dynamite-settings.desktop
 #
-# No build step: the app is Python 3 + GTK 4. The .desktop entry is what the
+# No build step: the app is Python 3, GTK 4 and libadwaita. The .desktop entry is what the
 # panel's launcher uses to show the settings icon. This script never touches
 # Mango's bind.conf, rule.conf, or the island's autostart wrapper.
 set -eu
@@ -100,10 +100,10 @@ Categories=Settings;DesktopSettings;"
 
 # --- dependencies (report only, nothing is installed) --------------------
 if command -v python3 >/dev/null 2>&1; then
-    if python3 -c 'import gi; gi.require_version("Gtk","4.0"); from gi.repository import Gtk' >/dev/null 2>&1; then
-        note "python3 + GTK 4 available"
+    if python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); from gi.repository import Adw; Adw.ToggleGroup' >/dev/null 2>&1; then
+        note "python3, GTK 4 and libadwaita available"
     else
-        note "GTK 4 Python bindings missing — on Arch: sudo pacman -S python-gobject gtk4"
+        note "GTK 4 bindings or libadwaita 1.7 missing — on Arch: sudo pacman -S python-gobject libadwaita"
     fi
 else
     note "python3 missing — on Arch: sudo pacman -S python"

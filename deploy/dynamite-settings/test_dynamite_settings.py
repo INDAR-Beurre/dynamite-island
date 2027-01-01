@@ -604,15 +604,166 @@ class TestDependencies(DsTestCase):
             self.assertIsInstance(shutil.which(name), (str, type(None)), name)
 
     def test_module_still_checks_the_same_tool_list(self):
-        # drift guard between the UI card and this test's expectations
-        with open(MODULE_PATH, encoding="utf-8") as fh:
-            source = fh.read()
-        body = source.split("def _deps_card", 1)[1].split("\n    def ", 1)[0]
-        for name in self.TOOLS:
-            self.assertIn(name, body, name)
+        self.assertEqual(sorted(name for name, _ in ds.TOOLS), sorted(self.TOOLS))
 
 
-# ============================================================ 5. syntax
+# ============================================================ 5. live changes
+class TestLiveChanges(DsTestCase):
+    def setUp(self):
+        super().setUp()
+        self.dir = self.patch_config()
+        os.makedirs(self.dir)
+
+    def write(self, text):
+        with open(ds.CONFIG_PATH, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_a_change_keeps_what_the_island_wrote_meanwhile(self):
+        self.write("theme=anime\nstyle=pixel\nnl_until=06:00\n")
+        ds.load_config()  # what a window read when it opened
+        self.write("theme=sakura\nstyle=manga\nnl_until=07:00\nprev_theme=anime\n")
+        ds.update_config({"bar_height": 33})
+        values, unknown = ds.load_config()
+        self.assertEqual((values["theme"], values["style"], values["bar_height"]), ("sakura", "manga", 33))
+        self.assertEqual(unknown, {"nl_until": "07:00", "prev_theme": "anime"})
+
+    def test_parse_pictures(self):
+        data = b"pill:classic 2 1\n" + bytes(range(8)) + b"menu:solid 1 1\n\n\n\n\n"
+        self.assertEqual(ds.parse_pictures(data), {"pill:classic": (2, 1, bytes(range(8))),
+                                                   "menu:solid": (1, 1, b"\n\n\n\n")})
+        with self.assertRaises(ValueError):
+            ds.parse_pictures(b"pill:classic 2 2\nabc")
+
+    def test_keycaps(self):
+        self.assertEqual(ds.combo_parts("SUPER+SHIFT+m"), ["Super", "Shift", "M"])
+        self.assertEqual(ds.combo_parts("none+Print"), ["Print"])
+        self.assertEqual(ds.combo_parts("SUPER + space"), ["Super", "Space"])
+
+    def test_taken_combinations_are_found_whatever_their_order_or_case(self):
+        self.patch_bind()
+        own = "bind=SUPER,m,spawn,/x/dynamite-rust launcher"
+        self.write_bind(own, "bind=SHIFT+SUPER,S,spawn,/home/a/screenshot.sh", "bind=SUPER,w,killclient,")
+        self.assertEqual(ds.combo_users("SUPER+SHIFT+s"), ["Screenshot"])
+        self.assertEqual(ds.combo_users("SUPER+W"), ["killclient"])
+        self.assertEqual(ds.combo_users("SUPER+m"), ["Quick launcher"])
+        self.assertEqual(ds.combo_users("SUPER+m", own), [])
+        self.assertEqual(ds.combo_users("SUPER+q"), [])
+        self.assertEqual(ds.combo_users("SUPER"), [])
+
+    def test_a_library_that_is_missing_or_broken_is_empty(self):
+        themes = os.path.join(self.tmp, "themes.json")
+        self.patch("LIB_THEMES", themes)
+        self.assertEqual(ds.load_themes(), [])
+        for text in ("{", "{}"):
+            with open(themes, "w") as fh:
+                fh.write(text)
+            self.assertEqual(ds.load_themes(), [])
+
+
+@unittest.skipUnless(ds.Gtk.init_check(), "needs a display")
+class TestWindow(DsTestCase):
+    """The real window, with a stand-in for the island's program."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ds.Adw.Application(application_id="dev.dynamite.settings.test",
+                                     flags=ds.Gio.ApplicationFlags.NON_UNIQUE)
+        cls.app.register(None)
+
+    def setUp(self):
+        super().setUp()
+        self.dir = self.patch_config()
+        os.makedirs(self.dir)
+        self.patch_bind()
+        self.write_bind("bind=SUPER,m,spawn,/x/dynamite-rust launcher")
+        self.patch_key()
+        self.sock = self.patch_sock()
+        os.makedirs(os.path.dirname(self.sock))
+        with open(ds.CONFIG_PATH, "w") as fh:
+            fh.write("collapsed_width=300\nbar_height=30\nnl_until=06:00\n")
+        self.log = os.path.join(self.tmp, "calls")
+        fake = os.path.join(self.tmp, "island")
+        with open(fake, "w") as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {self.log}\n')
+        os.chmod(fake, 0o755)
+        self.patch("ISLAND_BIN", fake)
+        self.win = ds.SettingsWindow(self.app)
+        self.win.present()
+        self.spin(0.5)
+
+    def tearDown(self):
+        self.win.close()
+        self.spin(0.2)
+        super().tearDown()
+
+    def spin(self, seconds):
+        loop = ds.GLib.MainLoop()
+        ds.GLib.timeout_add(int(seconds * 1000), loop.quit)
+        loop.run()
+
+    def calls(self):
+        try:
+            with open(self.log) as fh:
+                return [c for c in fh.read().splitlines() if not c.startswith("render")]
+        except FileNotFoundError:
+            return []
+
+    def test_every_page_opens_and_old_names_still_work(self):
+        for name in self.win._rows:
+            self.win.show_page(name)
+            self.assertEqual(self.win.visible_page(), name)
+        self.assertLessEqual(set(self.win.OLD_NAMES.values()), set(self.win._rows))
+
+    def test_opening_the_window_changes_nothing(self):
+        for name in self.win._rows:
+            self.win.show_page(name)
+        self.spin(0.5)
+        with open(ds.CONFIG_PATH) as fh:
+            self.assertEqual(fh.read(), "collapsed_width=300\nbar_height=30\nnl_until=06:00\n")
+        self.assertEqual(self.calls(), [])
+
+    def test_changes_save_themselves_once_and_reach_the_island(self):
+        open(self.sock, "w").close()
+        for v in range(31, 41):
+            self.win.store.set("bar_height", v)
+        self.spin(0.6)
+        self.assertEqual(ds.load_config()[0]["bar_height"], 40)
+        self.assertEqual(ds.load_config()[1], {"nl_until": "06:00"})
+        self.assertEqual(self.calls(), ["reload"])
+
+    def test_the_window_follows_the_file(self):
+        ds.update_config({"bar_height": 44, "style": "manga"})
+        self.spin(0.6)
+        self.assertEqual(self.win.store.values["bar_height"], 44)
+        self.assertTrue(self.win._tiles["style"]["manga"][0].has_css_class("chosen"))
+        self.assertFalse(self.win._tiles["style"]["classic"][0].has_css_class("chosen"))
+
+    def test_a_style_goes_through_the_island_or_into_the_file(self):
+        self.win._choose_style("orbit")
+        self.spin(0.5)
+        self.assertEqual((ds.load_config()[0]["style"], self.calls()), ("orbit", []))
+        open(self.sock, "w").close()
+        self.win._choose_style("paper")
+        self.spin(0.5)
+        self.assertEqual(self.calls(), ["style paper"])
+
+    def test_search_finds_settings(self):
+        for text, first in (("bounce", "Bounce"), ("clock size", "Clock size"), ("lid", "Stay awake with the lid closed")):
+            self.win.search.set_text(text)
+            self.win._searched(self.win.search)
+            row = self.win.results.get_row_at_index(0)
+            self.assertEqual(row.get_child().get_first_child().get_label(), first)
+        self.win.search.set_text("qqqq")
+        self.win._searched(self.win.search)
+        self.assertEqual(self.win.side.get_visible_child_name(), "nothing")
+
+    def test_the_stored_key_is_never_shown(self):
+        ds.save_api_key(DUMMY_KEY)
+        self.win.show_page("dictation")
+        self.assertEqual(self.win._key_entry.get_text(), "")
+
+
+# ============================================================ 6. syntax
 class TestSyntax(unittest.TestCase):
     def test_module_compiles(self):
         r = subprocess.run([sys.executable, "-m", "py_compile", MODULE_PATH],

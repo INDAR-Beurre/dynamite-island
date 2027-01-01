@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
-"""Dynamite Settings — the control panel for the Dynamite island.
+"""Dynamite Settings, the control panel for the Dynamite island.
 
-Plain-English sections:
-  Overview        island / dictation / window-manager status, one-click panel
-                  previews, dependency check
-  Dictation & Gemini API key (paste / show / save / clear) + service control
-  Keyboard        browse all shortcuts, edit the Dynamite ones safely
-  Island          look & behaviour (size, motion, clock, theme, wallpaper)
-  About
-
-Python 3 + GTK4 (PyGObject), no build step.
+Python 3, GTK 4 and libadwaita, no build step. Changes save themselves and
+the running island follows at once. Previews come from the island's own
+program (`dynamite-rust render`), colours from the theme it writes for GTK.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -22,15 +17,22 @@ import tempfile
 import threading
 import time
 import warnings
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 warnings.filterwarnings("ignore", message=".*is deprecated", category=DeprecationWarning)
 
 import gi
 
-gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+try:
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import (Adw, Gdk, GdkPixbuf, Gio, GLib, GObject,  # noqa: E402
+                               Graphene, Gsk, Gtk, Pango)
+except (ValueError, ImportError):
+    sys.exit("Dynamite Settings needs GTK 4 and libadwaita. On Arch: sudo pacman -S libadwaita python-gobject")
 
-APP_VERSION = "2.1"
+APP_VERSION = "3.0"
 HOME = os.path.expanduser("~")
 XDG_CONFIG = GLib.get_user_config_dir()
 
@@ -430,1118 +432,1550 @@ def save_shortcuts(rows):
             + ("" if mango else " (mango not found; validation skipped)."))
 
 
+# ---------------------------------------------------------------- live changes
+def update_config(changes):
+    """Write only `changes`; everything else stays as it is on disk now.
+
+    The island writes the same file (theme, wallpaper, style), so what this
+    window read earlier must never be written back over it.
+    """
+    values, unknown = load_config()
+    values.update(changes)
+    save_config(values, unknown)
+
+
+def island_command(*words):
+    """Tell the running island something. True if it was delivered."""
+    if not island_running():
+        return False
+    try:
+        return subprocess.run([ISLAND_BIN, *words], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=3,
+                              check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def parse_pictures(data):
+    """`dynamite-rust render` output -> {name: (width, height, bgra bytes)}."""
+    out, i = {}, 0
+    while i < len(data):
+        end = data.index(b"\n", i)
+        name, w, h = data[i:end].decode().split()
+        w, h, i = int(w), int(h), end + 1
+        out[name] = (w, h, data[i:i + w * h * 4])
+        if len(out[name][2]) != w * h * 4:
+            raise ValueError(f"{name} is cut short")
+        i += w * h * 4
+    return out
+
+
+def nice_name(ident):
+    return ident.replace("-", " ").replace("_", " ").strip().capitalize()
+
+
+def load_themes():
+    """[(id, name, colours, wallpapers)] from the island's library."""
+    try:
+        with open(LIB_THEMES, encoding="utf-8") as fh:
+            themes = json.load(fh)["themes"]
+    except (OSError, ValueError, KeyError):
+        return []
+    return [(k, nice_name(k), list(v.get("palette", [])), list(v.get("wallpapers", [])))
+            for k, v in themes.items() if k not in ("auto", "obsidian")]
+
+
+def combo_parts(combo):
+    """'SUPER+SHIFT+m' -> ['Super', 'Shift', 'M'], for keycaps."""
+    names = {"SUPER": "Super", "CTRL": "Ctrl", "ALT": "Alt", "SHIFT": "Shift"}
+    parts = []
+    for p in (p.strip() for p in combo.split("+")):
+        if not p or p.upper() == "NONE":
+            continue
+        name = names.get(p.upper()) or KEY_PRETTY.get(p)
+        parts.append(name or (p.upper() if len(p) == 1 else p[0].upper() + p[1:]))
+    return parts
+
+
+def combo_users(combo, skip_raw=""):
+    """Who else uses this key combination in bind.conf, in plain words."""
+    wanted = norm_combo(combo)
+    if wanted is None:
+        return []
+
+    def canon(text):
+        mods, _, key = text.partition(",")
+        return frozenset(m.upper() for m in mods.split("+") if m.upper() != "NONE"), key.lower()
+
+    found = []
+    try:
+        with open(BIND_PATH, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        return []
+    for line in lines:
+        if not line.startswith("bind=") or line == skip_raw:
+            continue
+        fields = line[len("bind="):].split(",")
+        if len(fields) > 1 and canon(",".join(fields[:2])) == canon(wanted):
+            what = " ".join(fields[2:]).split()
+            word = os.path.basename(what[-1]) if what else ""
+            found.append(FRIENDLY.get(word, word.replace("_", " ") or "another shortcut"))
+    return found
+
+
+TOOLS = [
+    ("mango", "The window manager"),
+    ("mmsg", "Talks to the window manager"),
+    ("wpctl", "Volume"),
+    ("brightnessctl", "Screen brightness"),
+    ("playerctl", "Music controls"),
+    ("swaync-client", "Notifications"),
+    ("cliphist", "Clipboard history"),
+    ("wtype", "Types dictated text"),
+]
+
+MENUS = [
+    ("controlcenter", "Control center"), ("launcher", "Launcher"),
+    ("music", "Music"), ("calendar", "Calendar"),
+    ("notifications", "Notifications"), ("clipboard", "Clipboard"),
+    ("wallpaper", "Wallpapers"), ("themes", "Themes"),
+    ("power", "Power"),
+]
+
+DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+MONTHS = "January February March April May June July August September October November December".split()
+
+# Sliders stop here, where values still make sense; the config may go further.
+REACH = {"collapsed_width": 240, "bar_height": 56, "gap_top": 60, "expanded_height": 400,
+         "anim_ms": 600, "menu_dwell_sec": 60}
+
+# id, name, motion_energy, anim_ms
+FEELS = [("calm", "Calm", 20, 220), ("normal", "Normal", 50, 160), ("lively", "Lively", 80, 180)]
+
 CSS = """
-window.dynamite { background: #050506; color: #f4f4f5; font-family: Inter, sans-serif; font-size: 14px; }
-.dynamite .sidebar { background: #050506; border-right: 1px solid #1c1c20; padding: 20px 14px; }
-.dynamite .sidebar list, .dynamite .page, .dynamite .header-card, .dynamite .card,
-.dynamite scrolledwindow, .dynamite stack { background: #050506; background-image: none; border: 0; box-shadow: none; }
-.dynamite .sidebar row { min-height: 40px; margin-bottom: 4px; padding: 0 12px; border-radius: 20px; color: #a8a8ad; background: transparent; }
-.dynamite .sidebar row:hover { background: #111114; color: #f4f4f5; }
-.dynamite .sidebar row:selected { background: #24242a; color: #fff; }
-.dynamite .sidebar row label { color: inherit; font-weight: 550; }
-.dynamite .icon-glyph { color: inherit; min-width: 22px; }
-.dynamite .search, .dynamite entry, .dynamite passwordentry, .dynamite button.plain,
-.dynamite button.solid, .dynamite button.danger, .dynamite dropdown > button {
-  background-image: none; background-color: #111114; color: #f0f0f2; border: 1px solid #34343b;
-  border-radius: 18px; min-height: 34px; padding: 0 14px; box-shadow: none; text-shadow: none;
-}
-.dynamite .search { padding: 0 10px; margin-bottom: 18px; }
-.dynamite .brand { padding: 4px 10px 20px; font-size: 19px; font-weight: 760; letter-spacing: -0.4px; }
-.dynamite .clock-pill { border: 1px solid #3b3b43; background: #000; border-radius: 48px; font-weight: 700; padding: 0 12px; }
-.dynamite .setting-row { min-height: 50px; padding: 9px 0; border: 0; }
-.dynamite headerbar { background: #050506; color: white; box-shadow: none; }
-.dynamite button.link label { color: #ddd; }
-.dynamite combobox button { background: #111114; border: 1px solid #34343b; border-radius: 17px; color: white; }
-.dynamite button.plain:hover, .dynamite dropdown > button:hover { background: #1c1c21; border-color: #55555e; }
-.dynamite button.solid { background: #f4f4f5; border-color: #f4f4f5; color: #09090b; font-weight: 750; }
-.dynamite button.solid:hover { background: #fff; }
-.dynamite button.solid:disabled { background: #18181c; border-color: #28282e; color: #77777f; }
-.dynamite button.danger, .dynamite .status-error { color: #ffaaaa; }
-.dynamite button.danger:hover { border-color: #ffaaaa; }
-.dynamite .page { padding: 0 28px 24px; }
-.dynamite .header-card { padding: 26px 28px 10px; }
-.dynamite .header-title { font-size: 27px; font-weight: 780; color: #f6f6f7; letter-spacing: -0.5px; }
-.dynamite .header-sub, .dynamite .hint { color: #9c9ca5; font-size: 13px; }
-.dynamite .card { padding: 18px 20px; margin-top: 12px; background: #0c0c0f; border: 1px solid #222228; border-radius: 18px; }
-.dynamite .card-title { font-size: 15px; font-weight: 720; color: #f0f0f2; }
-.dynamite .row-label { color: #f0f0f2; font-weight: 540; }
-.dynamite .row-value { color: #b8b8c0; }
-.dynamite .dot { min-width: 7px; min-height: 7px; border-radius: 8px; font-size: 0; }
-.dynamite .dot.ok { background: #80d6a0; }
-.dynamite .dot.bad { background: #ff9292; }
-.dynamite .keycap { font-family: monospace; font-size: 12px; padding: 3px 7px; border: 1px solid #3b3b43; border-radius: 7px; color: #eee; }
-.dynamite scale { margin: 4px 0 8px; }
-.dynamite scale trough { min-height: 5px; background: #303037; border-radius: 5px; }
-.dynamite scale highlight { background: #ededf0; border-radius: 5px; }
-.dynamite scale slider { background: #fff; border: 0; min-width: 15px; min-height: 15px; margin: -5px; }
-.dynamite switch { background: #38383f; border: 0; border-radius: 999px; }
-.dynamite switch:checked { background: #ededf0; }
-.dynamite switch:checked slider { background: #131316; }
-.dynamite .status-flash { color: #f1f1f3; }
-.dynamite .action-footer { background: #08080a; border-top: 1px solid #1e1e23; padding: 12px 24px; }
-.dynamite .lock-preview { background: #08080a; border: 1px solid #303038; border-radius: 22px; padding: 34px 18px 24px; min-height: 220px; }
-.dynamite .lock-preview-clock { color: #fff; font-weight: 700; letter-spacing: -1px; }
-.dynamite .lock-preview-date { color: #dedee3; }
-.dynamite .lock-preview-field { background: #17171bd8; border: 1px solid #484852; border-radius: 22px; padding: 11px 22px; color: #f0f0f2; margin-top: 24px; }
-.dynamite .pill-badge { background: #17171c; color: #c9c9d0; border-radius: 12px; padding: 4px 10px; font-size: 12px; }
-.dynamite button:focus-visible, .dynamite row:focus-visible, .dynamite entry:focus-within,
-.dynamite .search:focus-within { outline: 2px solid #f0f0f2; outline-offset: -2px; }
+window.dynamite { --sidebar-bg-color: color-mix(in srgb, var(--window-bg-color) 94%, var(--window-fg-color)); --sidebar-backdrop-color: var(--sidebar-bg-color); font-family: "Adwaita Sans", Inter, sans-serif; font-size: 11pt; }
+.dynamite .numeric { font-feature-settings: "tnum"; }
+.dynamite .scene { border-radius: 16px; background: #14161b; }
+.dynamite .scene picture { border-radius: 16px; }
+.dynamite .stand-in { background: #000; color: #fff; border-radius: 99px; font-weight: 600; font-size: 10pt; }
+.dynamite flowbox { padding: 0; }
+.dynamite flowboxchild, .dynamite gridview > child { padding: 0; border-radius: 14px; background: none; outline-offset: 2px; }
+.dynamite .tile { border-radius: 14px; background: var(--card-bg-color); color: var(--card-fg-color); box-shadow: inset 0 0 0 1px var(--card-shade-color); transition: box-shadow 160ms ease; }
+.dynamite .tile .caption-row { padding: 9px 12px 10px; }
+.dynamite flowboxchild:hover .tile, .dynamite gridview > child:hover .tile { box-shadow: 0 0 0 2px alpha(currentColor, .28); }
+.dynamite .tile.chosen, .dynamite flowboxchild:hover .tile.chosen, .dynamite gridview > child:hover .tile.chosen { box-shadow: 0 0 0 3px var(--accent-bg-color); }
+.dynamite .tile .tick { color: var(--accent-color); opacity: 0; transition: opacity 160ms ease; }
+.dynamite .tile.chosen .tick { opacity: 1; }
+.dynamite .badge-tick { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 99px; padding: 4px; margin: 8px; opacity: 0; }
+.dynamite .tile.chosen .badge-tick { opacity: 1; }
+.dynamite .keycap { background: var(--card-bg-color); box-shadow: inset 0 0 0 1px var(--border-color), inset 0 -2px 0 var(--border-color); border-radius: 7px; padding: 3px 8px 5px; font-size: 10pt; font-weight: 600; }
+.dynamite row scale { margin: 0; padding-top: 0; padding-bottom: 0; }
+.dynamite row .reset { opacity: 0; transition: opacity 140ms ease; }
+.dynamite row .reset.useful { opacity: .75; }
+.dynamite row.found { background: alpha(var(--accent-bg-color), .28); }
+.dynamite row { transition: background 300ms ease; }
+.dynamite .state-good { color: var(--success-color); }
+.dynamite .state-bad { color: var(--warning-color); }
+.dynamite .lock-clock { color: #fff; font-weight: 700; }
+.dynamite .lock-date { color: alpha(#fff, .86); font-weight: 500; }
+.dynamite .lock-field { background: alpha(#101014, .72); color: alpha(#fff, .8); border-radius: 99px; padding: 8px 24px; }
+.dynamite .record-box { border-radius: 14px; background: var(--card-bg-color); padding: 26px 18px; }
 """
 
 
-class SettingsWindow(Gtk.ApplicationWindow):
-    def __init__(self, app, initial_page="home"):
-        super().__init__(application=app, title="Dynamite Settings")
+class Store:
+    """The configuration as the window shows it. Changes save themselves."""
+
+    WAIT_MS = 140
+
+    def __init__(self):
+        self.values, _ = load_config()
+        self._pending = {}
+        self._timer = 0
+        self._watchers = []
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        self._monitor = Gio.File.new_for_path(CONFIG_DIR).monitor_directory(
+            Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self._monitor.connect("changed", self._file_changed)
+        self._reread = 0
+
+    def watch(self, keys, call, now=True):
+        self._watchers.append((tuple(keys), call))
+        if now:
+            call()
+
+    def _tell(self, changed):
+        for keys, call in self._watchers:
+            if any(k in changed for k in keys):
+                call()
+
+    def set(self, key, value):
+        if self.values.get(key) == value:
+            return
+        self.values[key] = value
+        self._pending[key] = value
+        if self._timer:
+            GLib.source_remove(self._timer)
+        self._timer = GLib.timeout_add(self.WAIT_MS, self._save)
+        self._tell({key})
+
+    def set_many(self, changes):
+        for key, value in changes.items():
+            self.set(key, value)
+
+    def _save(self):
+        self._timer = 0
+        self.flush()
+        return GLib.SOURCE_REMOVE
+
+    def flush(self):
+        """Save now and have the island read it."""
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        if self._pending:
+            changes, self._pending = self._pending, {}
+            update_config(changes)
+            threading.Thread(target=poke_reload, daemon=True).start()
+
+    def _file_changed(self, _mon, file, other, _event):
+        if CONFIG_PATH in (file.get_path(), other.get_path() if other else None) and not self._reread:
+            self._reread = GLib.timeout_add(80, self._read_again)
+
+    def _read_again(self):
+        self._reread = 0
+        values, _ = load_config()
+        values.update(self._pending)
+        changed = {k for k in values if values[k] != self.values.get(k)}
+        self.values = values
+        if changed:
+            self._tell(changed)
+        return GLib.SOURCE_REMOVE
+
+
+class Renderer:
+    """Pictures of the island, drawn by the island's own program."""
+
+    def __init__(self):
+        self._busy = {}
+        self._next = {}
+
+    def ask(self, slot, args, call):
+        """Newest question per `slot` wins; call({name: texture})."""
+        if slot in self._busy:
+            self._next[slot] = (args, call)
+            return
+        try:
+            proc = Gio.Subprocess.new([ISLAND_BIN, "render", *args],
+                                      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error:
+            call({})
+            return
+        self._busy[slot] = proc
+        proc.communicate_async(None, None, self._done, (slot, call))
+
+    def _done(self, proc, result, data):
+        slot, call = data
+        textures = {}
+        try:
+            _ok, out, _err = proc.communicate_finish(result)
+            if proc.get_successful():
+                for name, (w, h, px) in parse_pictures(out.get_data()).items():
+                    textures[name] = Gdk.MemoryTexture.new(
+                        w, h, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED, GLib.Bytes.new(px), w * 4)
+        except (GLib.Error, ValueError):
+            pass
+        del self._busy[slot]
+        call(textures)
+        if slot in self._next:
+            self.ask(slot, *self._next.pop(slot))
+
+
+class Images:
+    """Wallpapers at the size they are shown at, loaded off the main thread."""
+
+    KEEP = 110
+    FOLDER = os.path.join(GLib.get_user_cache_dir(), "dynamite-settings")
+
+    def __init__(self):
+        self._pool = ThreadPoolExecutor(max_workers=3)
+        self._kept = OrderedDict()
+
+    def get(self, path, width, height, call, top=False):
+        key = (path, width, height, top, self._stamp(path))
+        if key in self._kept:
+            self._kept.move_to_end(key)
+            call(self._kept[key])
+            return
+        self._pool.submit(self._load, key, call)
+
+    @staticmethod
+    def _stamp(path):
+        try:
+            return os.stat(path).st_mtime_ns
+        except OSError:
+            return 0
+
+    @staticmethod
+    def rough(name):
+        """The small copy the island keeps of a library picture, at once."""
+        path = os.path.join(CONFIG_DIR, "library", "thumbs", os.path.splitext(name)[0] + "-225.rgba")
+        try:
+            with open(path, "rb") as fh:
+                px = fh.read()
+        except OSError:
+            return None
+        height = len(px) // (225 * 4)
+        if not height or len(px) != 225 * 4 * height:
+            return None
+        return Gdk.MemoryTexture.new(225, height, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(px), 225 * 4)
+
+    def _load(self, key, call):
+        path, width, height, top, _ = key
+        kept = os.path.join(self.FOLDER, hashlib.sha1(repr(key).encode()).hexdigest() + ".jpg")
+        try:
+            pix = GdkPixbuf.Pixbuf.new_from_file(kept)
+        except GLib.Error:
+            pix = self._read(path, width, height, top)
+            if pix is not None:
+                try:
+                    os.makedirs(self.FOLDER, exist_ok=True)
+                    tmp = f"{kept}.{os.getpid()}"
+                    pix.savev(tmp, "jpeg", ["quality"], ["90"])
+                    os.replace(tmp, kept)
+                except (OSError, GLib.Error):
+                    pass
+        GLib.idle_add(self._loaded, key, pix, call)
+
+    @staticmethod
+    def _read(path, width, height, top):
+        try:
+            _info, iw, ih = GdkPixbuf.Pixbuf.get_file_info(path)
+            if top:  # as wide as the whole screen, then its top middle
+                sw, sh = top
+                k = max(sw / iw, sh / ih)
+            else:
+                k = max(width / iw, height / ih)
+            w, h = max(width, round(iw * k)), max(height, round(ih * k))
+            pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, w, h, False)
+            y = max(0, (h - top[1]) // 2) if top else (h - height) // 2
+            return pix.new_subpixbuf((w - width) // 2, min(y, h - height), width, height).copy()
+        except (GLib.Error, TypeError, ZeroDivisionError):
+            return None
+
+    def _loaded(self, key, pix, call):
+        texture = None
+        if pix is not None:
+            fmt = Gdk.MemoryFormat.R8G8B8A8 if pix.get_has_alpha() else Gdk.MemoryFormat.R8G8B8
+            texture = Gdk.MemoryTexture.new(pix.get_width(), pix.get_height(), fmt,
+                                            pix.read_pixel_bytes(), pix.get_rowstride())
+            self._kept[key] = texture
+            while len(self._kept) > self.KEEP:
+                self._kept.popitem(last=False)
+        call(texture)
+        return GLib.SOURCE_REMOVE
+
+
+def current_wallpaper(values):
+    """The picture behind the island now."""
+    shown = os.path.join(HOME, ".config", "mango", "wallpaper", "wallpaper.png")
+    chosen = os.path.join(LIB_IMAGES, os.path.basename(values.get("wallpaper") or ""))
+    if values.get("wallpaper") and os.path.isfile(chosen):
+        return chosen
+    return shown if os.path.isfile(shown) else ""
+
+
+def sized(texture, width, height, lift=0):
+    """`texture` at a size in logical px, its first `lift` px cut off the top."""
+    snap = Gtk.Snapshot()
+    snap.push_clip(Graphene.Rect().init(0, 0, width, height - lift))
+    snap.append_texture(texture, Graphene.Rect().init(0, -lift, width, height))
+    snap.pop()
+    return snap.to_paintable(Graphene.Size().init(width, height - lift))
+
+
+class TopPicture(Gtk.Widget):
+    """A picture as wide as its place, cut off at the bottom."""
+
+    def __init__(self, **props):
+        super().__init__(overflow=Gtk.Overflow.HIDDEN, **props)
+        self.texture = None
+
+    def show_texture(self, texture):
+        self.texture = texture
+        self.queue_draw()
+
+    def do_measure(self, _orientation, _size):
+        return 0, 0, -1, -1
+
+    def do_snapshot(self, snap):
+        if self.texture:
+            w = self.get_width()
+            snap.append_scaled_texture(self.texture, Gsk.ScalingFilter.TRILINEAR, Graphene.Rect().init(
+                0, 0, w, self.texture.get_height() * w / self.texture.get_width()))
+
+
+def screen_size(widget):
+    monitors = widget.get_display().get_monitors()
+    if monitors.get_n_items():
+        g = monitors.get_item(0).get_geometry()
+        return g.width, g.height
+    return 1504, 1002
+
+
+def quiet_scroll(widget):
+    """Scrolling the page must not change a value under the pointer."""
+    found = widget.observe_controllers()
+    for c in [found.get_item(i) for i in range(found.get_n_items())]:
+        if isinstance(c, Gtk.EventControllerScroll):
+            widget.remove_controller(c)
+
+
+def keycaps(parts):
+    box = Gtk.Box(spacing=5, valign=Gtk.Align.CENTER)
+    for part in parts:
+        cap = Gtk.Label(label=part)
+        cap.add_css_class("keycap")
+        box.append(cap)
+    return box
+
+
+# ---------------------------------------------------------------- rows
+class SliderRow(Adw.ActionRow):
+    def __init__(self, store, key, title, subtitle, unit=""):
+        super().__init__(title=title, subtitle=subtitle)
+        _, self.default, lo, hi, step = KEYS[key]
+        self.store, self.key, self.unit, self._syncing = store, key, unit, False
+        self.back = Gtk.Button(icon_name="edit-undo-symbolic", valign=Gtk.Align.CENTER,
+                               tooltip_text=f"Back to {self.default}{unit}")
+        for c in ("flat", "circular", "reset"):
+            self.back.add_css_class(c)
+        self.back.connect("clicked", lambda *_: store.set(key, self.default))
+        self.scale = Gtk.Scale(adjustment=Gtk.Adjustment(
+            lower=lo, upper=REACH.get(key, hi), step_increment=step, page_increment=step * 5),
+            valign=Gtk.Align.CENTER, width_request=190, draw_value=False)
+        self.scale.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        quiet_scroll(self.scale)
+        self.most = hi
+        self.number = Gtk.Label(xalign=1, width_chars=6)
+        self.number.add_css_class("numeric")
+        self.number.add_css_class("dim-label")
+        for w in (self.back, self.scale, self.number):
+            self.add_suffix(w)
+        self.scale.connect("value-changed", self._moved)
+        store.watch([key], self._sync)
+
+    def _moved(self, scale):
+        if not self._syncing:
+            step = KEYS[self.key][4]
+            self.store.set(self.key, int(round(scale.get_value() / step) * step))
+
+    def _sync(self):
+        value = int(self.store.values[self.key])
+        if int(round(self.scale.get_value())) != value:
+            self._syncing = True
+            if value > self.scale.get_adjustment().get_upper():
+                self.scale.get_adjustment().set_upper(self.most)
+            self.scale.set_value(value)
+            self._syncing = False
+        self.number.set_label(f"{value}{self.unit}")
+        useful = value != self.default
+        (self.back.add_css_class if useful else self.back.remove_css_class)("useful")
+        self.back.set_sensitive(useful)
+
+
+def ToggleRow(store, key, title, subtitle=""):  # AdwSwitchRow is final
+    row = Adw.SwitchRow(title=title, subtitle=subtitle)
+    store.watch([key], lambda: row.set_active(bool(store.values[key])))
+    row.connect("notify::active", lambda *_: store.set(key, row.get_active()))
+    return row
+
+
+class ChoiceRow(Adw.ComboRow):
+    def __init__(self, store, key, title, subtitle, options):
+        super().__init__(title=title, subtitle=subtitle,
+                         model=Gtk.StringList.new([text for _, text in options]))
+        ids = [value for value, _ in options]
+
+        def sync():
+            now = store.values.get(key)
+            self.set_selected(ids.index(now) if now in ids else 0)
+        store.watch([key], sync)
+        self.connect("notify::selected", lambda *_: store.set(key, ids[self.get_selected()]))
+
+
+class Scene(Gtk.Overlay):
+    """The top of the screen, at its real size, with the island on it."""
+
+    def __init__(self, win, height=190):
+        super().__init__(overflow=Gtk.Overflow.HIDDEN, height_request=height)
+        self.add_css_class("scene")
+        self.win, self.h = win, height
+        self.wall = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True, vexpand=True)
+        self.set_child(self.wall)
+        self.pill = Gtk.Picture(can_shrink=True, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+        self.add_overlay(self.pill)
+        self.stand_in = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, visible=False)
+        self.stand_in.add_css_class("stand-in")
+        self.add_overlay(self.stand_in)
+        self.update_property([Gtk.AccessibleProperty.LABEL], ["Preview of the island on your wallpaper"])
+        win.store.watch(["wallpaper"], self.draw_wall)
+        win.store.watch(["style", "theme", "wallpaper", "bar_height", "collapsed_width",
+                         "gap_top", "clock_24h"], self.draw_pill)
+
+    def draw_wall(self):
+        path = current_wallpaper(self.win.store.values)
+        if path:
+            self.win.images.get(path, 1000, self.h, self._wall_ready, top=screen_size(self.win))
+
+    def _wall_ready(self, texture):
+        if texture:
+            self.wall.set_paintable(texture)
+
+    def draw_pill(self):
+        v = self.win.store.values
+        self._size = (int(v["collapsed_width"]), int(v["bar_height"]), int(v["gap_top"]))
+        self.win.renderer.ask(("pill", id(self)), [
+            "--pill", f"{self._size[0]}x{self._size[1]}", "--24h" if v["clock_24h"] else "--12h",
+            f"pill:{v['style'] or 'classic'}"], self._pill_ready)
+
+    def _pill_ready(self, textures):
+        w, h, gap = self._size
+        texture = next(iter(textures.values()), None)
+        self.pill.set_visible(texture is not None)
+        self.stand_in.set_visible(texture is None)
+        if texture is None:  # an older island that cannot draw previews
+            self.stand_in.set_label(time.strftime("%H:%M" if self.win.store.values["clock_24h"] else "%I:%M"))
+            self.stand_in.set_size_request(w, h)
+            self.stand_in.set_margin_top(gap)
+            return
+        pw, ph = texture.get_width() // 2, texture.get_height() // 2
+        # The picture has room for a shadow all round; the gap is the pill's.
+        room = (ph - h) // 2
+        cut = max(0, room - gap)
+        self.pill.set_paintable(sized(texture, pw, ph, cut))
+        self.pill.set_margin_top(max(0, gap - room))
+
+
+class LockScene(Gtk.Overlay):
+    """The lock screen, small."""
+
+    HEIGHT = 300
+
+    def __init__(self, win):
+        super().__init__(overflow=Gtk.Overflow.HIDDEN, height_request=self.HEIGHT)
+        self.add_css_class("scene")
+        self.win = win
+        self.wall = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True, vexpand=True)
+        self.set_child(self.wall)
+        self.shade = Gtk.DrawingArea()
+        self.shade.set_draw_func(self._shade)
+        self.add_overlay(self.shade)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        self.clock, self.date = Gtk.Label(), Gtk.Label()
+        self.field = Gtk.Label(halign=Gtk.Align.CENTER, margin_top=18, width_request=170)
+        for label, name in ((self.clock, "lock-clock"), (self.date, "lock-date"), (self.field, "lock-field")):
+            label.add_css_class(name)
+            box.append(label)
+        self.add_overlay(box)
+        win.store.watch(["wallpaper"], self._load)
+        win.store.watch(["lock_dim", "lock_clock_size", "lock_show_date", "lock_show_hint", "clock_24h"], self.sync)
+
+    def _load(self):
+        path = current_wallpaper(self.win.store.values)
+        if path:
+            self.win.images.get(path, 960, 640, lambda t: t and self.wall.set_paintable(t))
+
+    def _shade(self, _area, cr, _w, _h):
+        cr.set_source_rgba(0, 0, 0, self.win.store.values["lock_dim"] / 100)
+        cr.paint()
+
+    def sync(self):
+        v, now = self.win.store.values, GLib.DateTime.new_now_local()
+        px = round(v["lock_clock_size"] * self.HEIGHT / 1002)
+        size = Pango.AttrList()
+        size.insert(Pango.attr_size_new_absolute(px * Pango.SCALE))
+        self.clock.set_attributes(size)
+        self.clock.set_label(now.format("%H:%M" if v["clock_24h"] else "%I:%M"))
+        # In English, as the island writes it, whatever the system speaks.
+        self.date.set_label(f"{DAYS[now.get_day_of_week() - 1]}, {now.get_day_of_month()} {MONTHS[now.get_month() - 1]}")
+        self.date.set_visible(bool(v["lock_show_date"]))
+        self.field.set_label("Unlock Surface" if v["lock_show_hint"] else " ")
+        self.shade.queue_draw()
+
+
+# ---------------------------------------------------------------- shortcut dialog
+class ShortcutDialog(Adw.Dialog):
+    def __init__(self, win, row, save, remove):
+        super().__init__(title="Edit shortcut" if row else "New shortcut", content_width=440)
+        self.win, self._save, self.raw = win, save, row["raw"] if row else ""
+        self.combo = self.before = row["combo"] if row else ""
+        cmd = row["cmd"] if row else ACTION_CMD["launcher"]
+        known = next((i for i, (w, _) in enumerate(ACTIONS)
+                      if cmd == ACTION_CMD[w] or cmd.endswith("/dynamite-rust " + w)), len(ACTIONS))
+
+        bar = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *_: self.close())
+        self.ok = Gtk.Button(label="Save")
+        self.ok.add_css_class("suggested-action")
+        self.ok.connect("clicked", self._finish)
+        bar.pack_start(cancel)
+        bar.pack_end(self.ok)
+
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, focusable=True)
+        self.box.add_css_class("record-box")
+        self.caps = Adw.Bin(halign=Gtk.Align.CENTER, height_request=32)
+        self.say = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        self.say.add_css_class("dim-label")
+        self.record = Gtk.ToggleButton(label="Record keys", halign=Gtk.Align.CENTER)
+        self.record.add_css_class("pill")
+        self.record.connect("toggled", self._recording)
+        for w in (self.caps, self.say, self.record):
+            self.box.append(w)
+
+        group = Adw.PreferencesGroup()
+        self.action = Adw.ComboRow(title="Opens", model=Gtk.StringList.new(
+            [label for _, label in ACTIONS] + ["Custom command"]))
+        self.action.set_selected(known)
+        self.command = Adw.EntryRow(title="Command", text=cmd if known == len(ACTIONS) else "")
+        self.typed = Adw.EntryRow(title="Keys, typed out", text=self.combo.replace("+", " + "))
+        self.typed.connect("changed", self._typed)
+        self.command.connect("changed", lambda *_: self._check())
+        self.action.connect("notify::selected", lambda *_: self._check())
+        for w in (self.action, self.command, self.typed):
+            group.add(w)
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=6,
+                       margin_bottom=24, margin_start=18, margin_end=18)
+        page.append(self.box)
+        page.append(group)
+        if row:
+            gone = Gtk.Button(label="Remove shortcut", halign=Gtk.Align.CENTER)
+            gone.add_css_class("destructive-action")
+            gone.add_css_class("pill")
+            gone.connect("clicked", lambda *_: (self.close(), remove()))
+            page.append(gone)
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(bar)
+        self.set_child(view)
+
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._pressed)
+        self.add_controller(keys)
+        self.connect("closed", lambda *_: self._hold(False))
+        self._check()
+
+    def _hold(self, on):
+        """Ask the window manager to leave Super and friends to this dialog."""
+        top = self.win.get_surface()
+        if isinstance(top, Gdk.Toplevel):
+            top.inhibit_system_shortcuts(None) if on else top.restore_system_shortcuts()
+
+    def _recording(self, button):
+        on = button.get_active()
+        self._hold(on)
+        button.set_label("Listening…" if on else "Record keys")
+        if on:
+            self.box.grab_focus()
+        self._check()
+
+    def _pressed(self, _ctl, keyval, _code, state):
+        if not self.record.get_active():
+            return False
+        name = Gdk.keyval_name(Gdk.keyval_to_lower(keyval)) or ""
+        if name.split("_")[0] in ("Super", "Control", "Alt", "Shift", "Meta", "Hyper", "ISO") or not name:
+            return True
+        if name == "Escape" and not state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.CONTROL_MASK
+                                            | Gdk.ModifierType.ALT_MASK):
+            self.record.set_active(False)
+            return True
+        mods = [m for m, mask in (("SUPER", Gdk.ModifierType.SUPER_MASK), ("CTRL", Gdk.ModifierType.CONTROL_MASK),
+                                  ("ALT", Gdk.ModifierType.ALT_MASK), ("SHIFT", Gdk.ModifierType.SHIFT_MASK)) if state & mask]
+        self.typed.set_text(" + ".join(mods + [name]))
+        self.record.set_active(False)
+        return True
+
+    def _typed(self, entry):
+        self.combo = entry.get_text().replace(" ", "")
+        self._check()
+
+    def _command(self):
+        i = self.action.get_selected()
+        return ACTION_CMD[ACTIONS[i][0]] if i < len(ACTIONS) else self.command.get_text().strip()
+
+    def _check(self):
+        own = self.action.get_selected() == len(ACTIONS)
+        self.command.set_visible(own)
+        self.caps.set_child(keycaps(combo_parts(self.combo)) if self.combo else None)
+        valid = norm_combo(self.combo) is not None
+        taken = combo_users(self.combo, self.raw) if valid else []
+        if self.record.get_active():
+            text = "Press the keys you want. Esc stops."
+        elif taken:
+            text = f"Already used for {taken[0].lower()}."
+        elif valid and "+" not in self.combo:
+            text = "Without Super, Ctrl or Alt this key stops working everywhere else."
+        elif valid:
+            text = "" if self.combo.lower() == self.before.lower() else "This combination is free."
+        else:
+            text = "No keys yet."
+        self.say.set_label(text)
+        self.ok.set_sensitive(valid and not taken and bool(self._command()))
+
+    def _finish(self, *_):
+        row = {"combo": self.combo, "cmd": self._command(), "raw": self.raw}
+        self.close()
+        self._save(row)
+
+
+# ---------------------------------------------------------------- window
+class SettingsWindow(Adw.ApplicationWindow):
+    PAGES = [
+        ("appearance", "preferences-desktop-appearance-symbolic", "Appearance"),
+        ("island", "preferences-desktop-display-symbolic", "Island"),
+        ("motion", "preferences-desktop-apps-symbolic", "Motion and menus"),
+        ("lock", "system-lock-screen-symbolic", "Lock screen"),
+        None,
+        ("keys", "input-keyboard-symbolic", "Shortcuts"),
+        ("dictation", "audio-input-microphone-symbolic", "Dictation"),
+        ("system", "preferences-system-symbolic", "System"),
+    ]
+    OLD_NAMES = {"home": "appearance", "about": "system", "power": "system"}
+
+    def __init__(self, app, page="appearance"):
+        super().__init__(application=app, title="Dynamite Settings",
+                         default_width=1000, default_height=740,
+                         width_request=360, height_request=420)
         self.add_css_class("dynamite")
-        self.set_default_size(980, 700)
-        self.values, self.unknown = load_config()
-        self.saved_values = self.values.copy()
-        self._building = True
-        self._timers = {}
-        self._island_sliders = []
-        self._island_switches = []
-        self._island_combo_refs = []
-        self._dyn_widgets = []
-
         provider = Gtk.CssProvider()
-        provider.load_from_data(CSS.encode())
+        provider.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(
-            self.get_display(), provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            self.get_display(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._follow_colours()
 
-        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        self.set_child(root)
+        self.store, self.renderer, self.images = Store(), Renderer(), Images()
+        self._pages, self._finds = {}, []
+        self._tiles = {}
+        self._building = ""
 
-        # ---- sidebar ----
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        side.add_css_class("sidebar")
-        side.set_size_request(198, -1)
-        root.append(side)
-        brand = Gtk.Label(label="Dynamite", xalign=0)
-        brand.add_css_class("brand")
-        side.append(brand)
-        self.search = Gtk.SearchEntry(placeholder_text="Search")
-        self.search.add_css_class("search")
-        self.search.connect("search-changed", self._on_search)
-        side.append(self.search)
-        self.sidebar = Gtk.ListBox()
-        self.sidebar.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.sidebar.connect("row-selected", self._on_row_selected)
-        side.append(self.sidebar)
+        self.nav = Adw.NavigationView()
+        self.split = Adw.NavigationSplitView(
+            sidebar=self._sidebar(), min_sidebar_width=210, max_sidebar_width=250,
+            content=Adw.NavigationPage(child=self.nav, title="Settings"))
+        self.toasts = Adw.ToastOverlay(child=self.split)
+        self.set_content(self.toasts)
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
+        narrow.add_setter(self.split, "collapsed", True)
+        self.add_breakpoint(narrow)
+        self._phone = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 500sp"))
+        self._phone.add_setter(self.split, "collapsed", True)
+        self.add_breakpoint(self._phone)
 
-        # ---- pages ----
-        self.stack = Gtk.Stack()
-        self.stack.set_hexpand(True)
-        self.stack.set_hhomogeneous(False)
-        self.stack.set_vhomogeneous(False)
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.stack.set_transition_duration(120)
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        right.append(self.stack)
-        root.append(right)
+        for name, call in (("reset", self._ask_reset), ("about", self._about), ("find", self._start_search),
+                           ("folder", lambda *_: self._open_uri(CONFIG_DIR))):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", call)
+            self.add_action(action)
+        app.set_accels_for_action("win.find", ["<Control>f"])
+        app.set_accels_for_action("window.close", ["<Control>w", "<Control>q"])
 
-        pages = [
-            ("home", "view-grid-symbolic", "Overview", "Services, quick actions and live status."),
-            ("island", "preferences-desktop-display-symbolic", "Island", "Size, spacing, clock, theme and wallpaper."),
-            ("motion", "preferences-system-time-symbolic", "Motion & interaction", "Spring speed, bounce, hover and menu dwell."),
-            ("lock", "dialog-password-symbolic", "Lock screen", "Clock, dimming, unlock hint and safe preview."),
-            ("power", "battery-good-symbolic", "Power & caffeine8", "Keep running with the lid closed, for this session only."),
-            ("dictation", "audio-input-microphone-symbolic", "Dictation", "Voice typing with Gemini Transcribe 1."),
-            ("keys", "input-keyboard-symbolic", "Keyboard", "Manage shortcuts for your island."),
-            ("about", "help-about-symbolic", "About", "Version and configuration files."),
-        ]
-        builders = {
-            "home": self._build_home, "dictation": self._build_dictation,
-            "keys": self._build_keys, "island": self._build_island,
-            "motion": self._build_motion, "lock": self._build_lock,
-            "power": self._build_power, "about": self._build_about,
-        }
-        self.pending_pages = {}
-        keywords = {"home": "status displays scaler music health notifications",
-                    "island": "width height padding clock wallpaper theme",
-                    "motion": "animation speed bounce spring hover wheel dwell timeout",
-                    "lock": "lock screen password face howdy dim clock date preview",
-                    "power": "lid sleep caffeine caffeine8 battery keep awake",
-                    "dictation": "api key microphone speech", "keys": "bindings hotkeys"}
-        for name, glyph, title, subtitle in pages:
-            self.pending_pages[name] = (title, subtitle, builders[name])
-            row = self._sidebar_row(glyph, title)
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
+        page = self.OLD_NAMES.get(page, page)
+        self.show_page(page if page in self._rows else "appearance")
+        self.set_focus(self.list.get_selected_row())
+        # The other pages are built once the window is up, for the search.
+        GLib.timeout_add(250, self._build_next)
+        self._tick = GLib.timeout_add_seconds(1, self._every_second)
+        self._minute = time.localtime().tm_min
+        self.connect("close-request", self._closing)
+
+    # ---------- window furniture
+    def _follow_colours(self):
+        """The island writes the wallpaper's colours to gtk.css. GTK reads
+        that only at start, so follow later changes here."""
+        path = os.path.join(XDG_CONFIG, "gtk-4.0", "gtk.css")
+        self._colours = Gtk.CssProvider()
+        self._colours_file = Gio.File.new_for_path(path)
+        self._colours_monitor = self._colours_file.monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        added = []
+
+        def changed(*_):
+            if not os.path.isfile(path):
+                return
+            self._colours.load_from_path(path)
+            if not added:
+                added.append(True)
+                Gtk.StyleContext.add_provider_for_display(
+                    self.get_display(), self._colours, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+        self._colours_monitor.connect("changed", changed)
+
+    def _sidebar(self):
+        menu = Gio.Menu()
+        menu.append("Reset settings…", "win.reset")
+        menu.append("Open settings folder", "win.folder")
+        menu.append("About Dynamite", "win.about")
+        bar = Adw.HeaderBar(title_widget=Adw.WindowTitle(title="Dynamite"))
+        bar.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
+                                    tooltip_text="Main menu"))
+        self.search = Gtk.SearchEntry(placeholder_text="Search settings", margin_start=12,
+                                      margin_end=12, margin_bottom=6, margin_top=2)
+        self.search.connect("search-changed", self._searched)
+        self.search.connect("activate", lambda *_: self._open_first_result())
+        self.search.connect("stop-search", lambda *_: self.search.set_text(""))
+
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.list.add_css_class("navigation-sidebar")
+        self._rows, self._section_after = {}, set()
+        for item in self.PAGES:
+            if item is None:
+                self._section_after.add(len(self._rows))
+                continue
+            name, icon, title = item
+            box = Gtk.Box(spacing=12, margin_top=3, margin_bottom=3)
+            box.append(Gtk.Image(icon_name=icon))
+            box.append(Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END))
+            row = Gtk.ListBoxRow(child=box)
             row.page_name = name
-            row.search_text = " ".join((title, subtitle, keywords.get(name, ""))).lower()
-            self.sidebar.append(row)
-        selected = self.sidebar.get_row_at_index(0)
-        row = selected
-        while row is not None:
-            if getattr(row, "page_name", "") == initial_page:
-                selected = row
-                break
-            row = row.get_next_sibling()
-        self.sidebar.select_row(selected)
-        right.append(self._build_footer())
-        self._building = False
-        self._refresh_timer = GLib.timeout_add_seconds(1, self._refresh_active_page)
-        self.connect("close-request", self._stop_refresh)
+            self._rows[name] = row
+            self.list.append(row)
+        self.list.set_header_func(lambda row, before, *_: row.set_header(
+            Gtk.Separator(margin_top=6, margin_bottom=6) if row.get_index() in self._section_after else None))
+        self.list.connect("row-activated", lambda _l, row: self.show_page(row.page_name))
 
-    def _stop_refresh(self, *_):
-        if self._refresh_timer:
-            GLib.source_remove(self._refresh_timer)
-            self._refresh_timer = None
-        return False
+        self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.results.add_css_class("navigation-sidebar")
+        self.results.connect("row-activated", lambda _l, row: self._go_to(row.target))
+        self.nothing = Adw.StatusPage(title="Nothing found", description="Try another word.",
+                                      icon_name="system-search-symbolic")
+        self.nothing.add_css_class("compact")
+        self.side = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120, vexpand=True)
+        for name, child in (("pages", self.list), ("results", self.results), ("nothing", self.nothing)):
+            self.side.add_named(Gtk.ScrolledWindow(child=child, hscrollbar_policy=Gtk.PolicyType.NEVER), name)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(self.search)
+        box.append(self.side)
+        view = Adw.ToolbarView(content=box)
+        view.add_top_bar(bar)
+        return Adw.NavigationPage(child=view, title="Dynamite")
 
-    def _refresh_active_page(self):
-        page = self.stack.get_visible_child_name()
-        if page == "power" and not getattr(self, "_caffeine8_pending", False):
-            self._sync_caffeine8_ui(caffeine8_status())
-        elif page in ("island", "lock"):
-            minute = int(time.time() // 60)
-            if minute != getattr(self, "_preview_minute", None):
-                self._preview_minute = minute
-                self._refresh_clock_preview()
-                self._refresh_lock_preview()
-        return GLib.SOURCE_CONTINUE
+    def toast(self, text, button="", call=None):
+        toast = Adw.Toast(title=GLib.markup_escape_text(text), timeout=4)
+        if button:
+            toast.set_button_label(button)
+            toast.connect("button-clicked", lambda *_: call())
+        self.toasts.add_toast(toast)
 
-    def _build_footer(self):
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        footer.add_css_class("action-footer")
-        self._island_status = self._status_label()
-        self._island_status.set_hexpand(True)
-        footer.append(self._island_status)
-        revert_b = Gtk.Button(label="Revert")
-        revert_b.add_css_class("plain")
-        revert_b.connect("clicked", self._revert_island)
-        reset_b = Gtk.Button(label="Reset defaults")
-        reset_b.add_css_class("plain")
-        reset_b.connect("clicked", self._reset_island)
-        apply_b = Gtk.Button(label="Apply")
-        apply_b.add_css_class("solid")
-        apply_b.connect("clicked", self._apply_island)
-        apply_b.set_sensitive(False)
-        self.apply_button = apply_b
-        footer.append(revert_b)
-        footer.append(reset_b)
-        footer.append(apply_b)
-        return footer
+    # ---------- pages
+    def _page(self, name):
+        if name not in self._pages:
+            title = next(p[2] for p in self.PAGES if p and p[0] == name)
+            self._building = name
+            page = Adw.PreferencesPage()
+            getattr(self, f"_build_{name}")(page)
+            view = Adw.ToolbarView(content=page)
+            view.add_top_bar(Adw.HeaderBar())
+            self._pages[name] = Adw.NavigationPage(child=view, title=title, tag=name)
+        return self._pages[name]
 
-    def _make_page(self, name, title, subtitle):
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        page.add_css_class("page")
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        card.add_css_class("header-card")
-        heading = Gtk.Label(label=title, xalign=0)
-        heading.add_css_class("header-title")
-        card.append(heading)
-        sub = Gtk.Label(label=subtitle, xalign=0)
-        sub.add_css_class("header-sub")
-        card.append(sub)
-        body.append(card)
-        scroller = Gtk.ScrolledWindow(vexpand=True)
-        scroller.set_child(page)
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        body.append(scroller)
-        self.stack.add_named(body, name)
-        return page
+    def _build_next(self):
+        for name in self._rows:
+            if name not in self._pages:
+                self._page(name)
+                return GLib.SOURCE_CONTINUE
+        return GLib.SOURCE_REMOVE
 
-    def _sidebar_row(self, glyph, label):
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        g = Gtk.Image.new_from_icon_name(glyph)
-        g.add_css_class("icon-glyph")
-        box.append(g)
-        box.append(Gtk.Label(label=label, xalign=0))
-        row = Gtk.ListBoxRow()
-        row.set_child(box)
-        row.search_text = label.lower()
+    def show_page(self, name):
+        page = self._page(name)
+        if self.visible_page() != name or self.nav.get_visible_page() is not page:
+            self.nav.replace([page])
+        self.list.select_row(self._rows[name])
+        self.split.set_show_content(True)
+        self._refresh(name)
+
+    def visible_page(self):
+        stack = self.nav.get_navigation_stack()
+        return stack.get_item(0).get_tag() if stack.get_n_items() else None
+
+    def _group(self, page, title="", description="", suffix=None):
+        group = Adw.PreferencesGroup(title=title, description=description)
+        if suffix:
+            group.set_header_suffix(suffix)
+        page.add(group)
+        return group
+
+    def _add(self, group, row, words=""):
+        """Add a row and let the search find it."""
+        group.add(row)
+        if isinstance(row, SliderRow):
+            self._phone.add_setter(row.scale, "width-request", 120)
+            self._phone.add_setter(row.back, "visible", False)
+        self._finds.append((row.get_title(), words, self._building, row))
         return row
 
-    def _card(self, title):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class("card")
-        lab = Gtk.Label(label=title, xalign=0)
-        lab.add_css_class("card-title")
-        box.append(lab)
-        return box
+    # ---------- Appearance
+    def _build_appearance(self, page):
+        top = self._group(page)
+        top.add(Scene(self))
+        wall = Adw.ActionRow(title="Wallpaper", activatable=True)
+        wall.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        wall.connect("activated", lambda *_: self._open_wallpapers())
+        names = {f: name for _id, name, _c, files in load_themes() for f in files}
+        self.store.watch(["wallpaper"], lambda: wall.set_subtitle(
+            names.get(self.store.values["wallpaper"], "Choose from your library")))
+        # A little air between the preview and the row under it.
+        below = self._group(page)
+        self._add(below, wall, "background picture image anime")
 
-    def _dot(self, ok):
-        lab = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        lab.add_css_class("dot")
-        lab.add_css_class("ok" if ok else "bad")
-        return lab
+        styles = self._group(page, "Style", "How the island and its menus are drawn.")
+        flow = self._flow(1, 2)
+        self._style_pictures = {}
+        for ident, name in STYLES:
+            ident = ident or "classic"
+            scene = Gtk.Overlay(height_request=132, overflow=Gtk.Overflow.HIDDEN)
+            back = TopPicture()
+            menu = TopPicture(margin_top=14, margin_start=26, margin_end=26)
+            scene.set_child(back)
+            scene.add_overlay(menu)
+            self._style_pictures[ident] = (back, menu)
+            self._tile(flow, "style", ident, name, scene)
+        styles.add(flow)
+        flow.connect("child-activated", lambda _f, c: self._choose_style(c.ident))
+        self._finds.append(("Style", "classic solid pixel paper manga orbit look", self._building, flow))
+        self.store.watch(["style"], lambda: self._mark("style", self.store.values["style"] or "classic"))
+        self.store.watch(["theme", "wallpaper", "clock_24h"], self._draw_styles)
 
-    def _status_label(self):
-        lab = Gtk.Label(label="", xalign=0, wrap=True)
-        lab.add_css_class("hint")
-        return lab
+        colours = self._group(page, "Colours", "Automatic follows the wallpaper.")
+        flow = self._flow(2, 3)
+        self._auto_strip = TopPicture(height_request=46)
+        self._tile(flow, "theme", "auto", "Automatic", self._auto_strip)
+        self._tile(flow, "theme", "obsidian", "Solid black", self._strip(["#000000"]))
+        for ident, name, palette, _files in load_themes():
+            self._tile(flow, "theme", ident, name, self._strip(palette))
+        colours.add(flow)
+        flow.connect("child-activated", lambda _f, c: self._choose_theme(c.ident))
+        self._finds.append(("Colours", "theme palette accent wallpaper", self._building, flow))
+        self.store.watch(["theme"], lambda: self._mark("theme", self.store.values["theme"] or "auto"))
+        self.store.watch(["wallpaper"], self._auto_colours)
 
-    def flash(self, label, text, ok=True):
-        old = self._timers.pop(id(label), 0)
-        if old:
-            GLib.source_remove(old)
-        label.set_label(text)
-        label.remove_css_class("status-flash")
-        label.remove_css_class("status-error")
-        label.add_css_class("status-flash" if ok else "status-error")
-        self._timers[id(label)] = GLib.timeout_add(3000, self._flash_clear, label)
+    def _flow(self, least, most):
+        return Gtk.FlowBox(homogeneous=True, min_children_per_line=least, max_children_per_line=most,
+                           column_spacing=12, row_spacing=12, selection_mode=Gtk.SelectionMode.NONE,
+                           activate_on_single_click=True)
 
-    def _flash_clear(self, label):
-        sid = self._timers.pop(id(label), 0)
-        if sid:
-            GLib.source_remove(sid)
-        label.remove_css_class("status-flash")
-        label.remove_css_class("status-error")
-        return GLib.SOURCE_REMOVE
+    def _tile(self, flow, kind, ident, name, picture):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, overflow=Gtk.Overflow.HIDDEN, width_request=150)
+        box.add_css_class("tile")
+        box.append(picture)
+        foot = Gtk.Box(spacing=6)
+        foot.add_css_class("caption-row")
+        foot.append(Gtk.Label(label=name, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END))
+        tick = Gtk.Image(icon_name="object-select-symbolic")
+        tick.add_css_class("tick")
+        foot.append(tick)
+        box.append(foot)
+        child = Gtk.FlowBoxChild(child=box)
+        child.ident = ident
+        child.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        flow.append(child)
+        self._tiles.setdefault(kind, {})[ident] = (box, child)
 
-    # ---------- Overview ----------
-    def _build_home(self, page):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        outer.append(self._status_card())
-        outer.append(self._quick_actions_card())
-        dependencies = Gtk.Expander(label="System tools")
-        dependencies.set_child(self._deps_card())
-        outer.append(dependencies)
-        page.append(outer)
+    def _mark(self, kind, chosen):
+        for ident, (box, child) in self._tiles.get(kind, {}).items():
+            on = ident == chosen
+            (box.add_css_class if on else box.remove_css_class)("chosen")
+            child.update_state([Gtk.AccessibleState.SELECTED], [on])
 
-    def _status_card(self):
-        card = self._card("Services")
-        self._status_rows = {}
-        for key, label in (("island", "Dynamite Island"),
-                           ("wm", "MangoWM"),
-                           ("caffeine8", "caffeine8"),
-                           ("dictation", "Voice dictation")):
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            dot = self._dot(True)
-            name = Gtk.Label(label=label, xalign=0)
-            name.add_css_class("row-label")
-            name.set_hexpand(True)
-            txt = Gtk.Label(label="…", xalign=1)
-            txt.add_css_class("row-value")
-            row.append(dot)
-            row.append(name)
-            row.append(txt)
-            card.append(row)
-            self._status_rows[key] = (dot, txt)
-        btn = Gtk.Button(label="Refresh status")
-        btn.add_css_class("plain")
-        btn.set_halign(Gtk.Align.START)
-        btn.connect("clicked", lambda *_: self._refresh_status())
-        card.append(btn)
-        return card
+    def _strip(self, colours):
+        area = Gtk.DrawingArea(content_height=46)
+        area.colours = colours
 
-    def _refresh_status(self):
-        island = island_running()
-        wm = subprocess.run(["pgrep", "-x", "mango"],
-                            capture_output=True).returncode == 0
-        dicting = dictation_running()
-        caffeine = caffeine8_status()
-        states = {
-            "island": (island, "Running" if island else "Stopped"),
-            "wm": (wm, "Running" if wm else "Not running"),
-            "caffeine8": (caffeine == "on", "On · lid stays awake" if caffeine == "on"
-                          else "Off · normal sleep" if caffeine == "off"
-                          else caffeine.capitalize()),
-            "dictation": (dicting, "Ready  ·  Super + D" if dicting else "Stopped"),
-        }
-        for key, (dot, txt) in self._status_rows.items():
-            ok, text = states[key]
-            dot.remove_css_class("ok")
-            dot.remove_css_class("bad")
-            dot.add_css_class("ok" if ok else "bad")
-            txt.set_label(text)
+        def draw(a, cr, w, h):
+            n = max(1, len(a.colours))
+            for i, c in enumerate(a.colours):
+                rgba = Gdk.RGBA()
+                rgba.parse(c)
+                cr.set_source_rgb(rgba.red, rgba.green, rgba.blue)
+                cr.rectangle(round(i * w / n), 0, round((i + 1) * w / n) - round(i * w / n), h)
+                cr.fill()
+        area.set_draw_func(draw)
+        return area
 
-    def _quick_actions_card(self):
-        card = self._card("Quick access")
-        grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
-        panels = [("launcher", "Launcher"), ("clipboard", "Clipboard"),
-                  ("music", "Music"), ("themes", "Themes"),
-                  ("wallpaper", "Wallpapers"), ("controlcenter", "Control center"),
-                  ("calendar", "Calendar"), ("power", "Power"),
-                  ("notifications", "Notifications"), ("displays", "Displays"),
-                  ("lock-preview", "Lock preview")]
-        for i, (word, label) in enumerate(panels):
-            b = Gtk.Button(label=label)
-            b.add_css_class("plain")
-            b.connect("clicked", lambda _b, w=word, l=label: self._show_panel(w, l))
-            grid.attach(b, i % 2, i // 2, 1, 1)
-        card.append(grid)
-        self._home_status = self._status_label()
-        card.append(self._home_status)
-        return card
+    def _auto_colours(self):
+        path = current_wallpaper(self.store.values)
+        if path:
+            self.images.get(path, 420, 110, lambda t: t and self._auto_strip.show_texture(t))
 
-    def _show_panel(self, word, label):
-        if word == "lock-preview":
-            self._preview_lock()
-            return
-        if word == "displays":
-            command = [os.path.join(HOME, ".local", "bin", "scaler")]
-            try:
-                subprocess.Popen(command, start_new_session=True)
-            except OSError:
-                self.flash(self._island_status, f"Could not open {label}.", ok=False)
+    def _draw_styles(self):
+        path = current_wallpaper(self.store.values)
+        if path:
+            self.images.get(path, 420, 264, lambda t: t and [b.show_texture(t) for b, _ in self._style_pictures.values()])
+        self.renderer.ask("styles", ["--24h" if self.store.values["clock_24h"] else "--12h",
+                                     *(f"menu:{i}" for i in self._style_pictures)], self._styles_ready)
+
+    def _styles_ready(self, textures):
+        for name, texture in textures.items():
+            self._style_pictures[name.partition(":")[2]][1].show_texture(texture)
+
+    def _on_island(self, key, value, *words):
+        """Change a look through the island, which animates it, or in the
+        file when it is not running."""
+        self.store.flush()
+        self.store.values[key] = value
+        self.store._tell({key})
+
+        def work():
+            if not island_command(*words):
+                GLib.idle_add(lambda: update_config({key: value}) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _choose_style(self, ident):
+        self._on_island("style", "" if ident == "classic" else ident, "style", ident)
+
+    def _choose_theme(self, ident):
+        self._on_island("theme", ident, "theme", ident)
+
+    def _choose_wallpaper(self, name, undo=True):
+        before = self.store.values["wallpaper"]
+        if name == before:
             return
         if not island_running():
-            self.flash(self._island_status,
-                       "The island is not running, so there is nowhere to open it.",
-                       ok=False)
+            self.toast("Start the island to change the wallpaper.")
             return
+        self._on_island("wallpaper", name, "wallpaper", name)
+        if undo and before:
+            self.toast("Wallpaper changed", "Undo", lambda: self._choose_wallpaper(before, undo=False))
+
+    def _open_wallpapers(self):
+        themes = load_themes()
+        files = [f for _i, _n, _c, names in themes for f in names if os.path.isfile(os.path.join(LIB_IMAGES, f))]
+        bar = Adw.HeaderBar()
+        if not files:
+            view = Adw.ToolbarView(content=Adw.StatusPage(
+                icon_name="image-missing-symbolic", title="No wallpapers yet",
+                description="Pictures in the island's library appear here."))
+            view.add_top_bar(bar)
+            self.nav.push(Adw.NavigationPage(child=view, title="Wallpapers"))
+            return
+        owner = {f: name for _i, name, _c, names in themes for f in names}
+        shown = Gtk.StringList.new(files)
+        factory = Gtk.SignalListItemFactory()
+        live = {}
+
+        def setup(_f, item):
+            pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True, height_request=128, width_request=180)
+            tick = Gtk.Image(icon_name="object-select-symbolic", halign=Gtk.Align.END, valign=Gtk.Align.END)
+            tick.add_css_class("badge-tick")
+            tile = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, margin_top=6, margin_bottom=6,
+                               margin_start=6, margin_end=6)
+            tile.add_css_class("tile")
+            tile.add_overlay(tick)
+            tile.pic = pic
+            item.set_child(tile)
+
+        def bind(_f, item):
+            name, tile = item.get_item().get_string(), item.get_child()
+            tile.name = name
+            live[tile] = name
+            tile.pic.set_paintable(Images.rough(name))
+            tile.update_property([Gtk.AccessibleProperty.LABEL], [owner.get(name, "Wallpaper")])
+            (tile.add_css_class if name == self.store.values["wallpaper"] else tile.remove_css_class)("chosen")
+            self.images.get(os.path.join(LIB_IMAGES, name), 360, 240,
+                            lambda t: t and live.get(tile) == name and tile.pic.set_paintable(t))
+
+        factory.connect("setup", setup)
+        factory.connect("bind", bind)
+        factory.connect("unbind", lambda _f, item: live.pop(item.get_child(), None))
+        grid = Gtk.GridView(model=Gtk.NoSelection(model=shown), factory=factory, min_columns=2, max_columns=5,
+                            single_click_activate=True, margin_start=12, margin_end=12, margin_bottom=12)
+        grid.connect("activate", lambda _g, i: self._choose_wallpaper(shown.get_string(i)))
+
+        def mark():
+            for tile, name in live.items():
+                (tile.add_css_class if name == self.store.values["wallpaper"] else tile.remove_css_class)("chosen")
+        watcher = (("wallpaper",), mark)
+        self.store._watchers.append(watcher)
+
+        pick = Gtk.DropDown.new_from_strings(["All wallpapers"] + [n for _i, n, _c, _f in themes])
+        pick.update_property([Gtk.AccessibleProperty.LABEL], ["Collection"])
+
+        def filtered(*_):
+            i = pick.get_selected()
+            wanted = files if i == 0 else [f for f in themes[i - 1][3] if f in owner]
+            shown.splice(0, shown.get_n_items(), wanted)
+        pick.connect("notify::selected", filtered)
+        bar.pack_end(pick)
+        view = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        view.add_top_bar(bar)
+        sub = Adw.NavigationPage(child=view, title="Wallpapers")
+        sub.connect("hidden", lambda *_: watcher in self.store._watchers and self.store._watchers.remove(watcher))
+        self.nav.push(sub)
+
+    # ---------- Island
+    def _build_island(self, page):
+        self._group(page).add(Scene(self, 150))
+        g = self._group(page, "Pill", "The island when it is closed.")
+        self._add(g, SliderRow(self.store, "collapsed_width", "Width", "", " px"), "size pill")
+        self._add(g, SliderRow(self.store, "bar_height", "Height", "", " px"), "size thickness pill")
+        self._add(g, SliderRow(self.store, "gap_top", "Distance from the top", "", " px"), "gap margin edge")
+        g = self._group(page, "Classic style")
+        self._add(g, SliderRow(self.store, "expanded_height", "Music menu height", "", " px"), "panel size tall")
+        g = self._group(page, "Clock")
+        self._add(g, ToggleRow(self.store, "clock_24h", "24-hour clock", "Also on the lock screen"), "time format am pm")
+
+    # ---------- Motion
+    def _build_motion(self, page):
+        attempt = Gtk.Button(label="Try it", valign=Gtk.Align.CENTER)
+        attempt.connect("clicked", self._try_motion)
+        g = self._group(page, "Feel", "How the island moves.", attempt)
+        toggles = Adw.ToggleGroup(homogeneous=True, valign=Gtk.Align.CENTER, can_shrink=True)
+        toggles.add_css_class("round")
+        for name, label, _e, _ms in FEELS:
+            toggles.add(Adw.Toggle(name=name, label=label))
+        row = Adw.ActionRow(title="Character")
+        row.add_suffix(toggles)
+        self._add(g, row, "calm lively balanced bounce spring")
+
+        def sync():
+            now = (self.store.values["motion_energy"], self.store.values["anim_ms"])
+            name = next((n for n, _l, e, ms in FEELS if (e, ms) == now), None)
+            toggles.set_active_name(name)
+            row.set_subtitle("" if name else "Your own mix")
+        self.store.watch(["motion_energy", "anim_ms"], sync)
+
+        def chosen(*_):
+            feel = next((f for f in FEELS if f[0] == toggles.get_active_name()), None)
+            if feel:
+                self.store.set_many({"motion_energy": feel[2], "anim_ms": feel[3]})
+        toggles.connect("notify::active-name", chosen)
+        self._add(g, SliderRow(self.store, "motion_energy", "Bounce", "Low is calm, high is springy", " %"), "energy spring")
+        self._add(g, SliderRow(self.store, "anim_ms", "Duration", "0 turns animations off", " ms"), "speed time animation")
+
+        g = self._group(page, "Opening menus")
+        hover = self._add(g, ToggleRow(self.store, "hover_open", "Open when the pointer is over the island"), "mouse touch hover")
+        target = self._add(g, ChoiceRow(self.store, "hover_state", "Menu that opens", "", HOVER_STATES), "hover default menu")
+        hover.bind_property("active", target, "sensitive", GObject.BindingFlags.SYNC_CREATE)
+        self._add(g, ToggleRow(self.store, "scroll_cycle", "Scroll to change menus", "Mouse wheel or two fingers on the island"), "wheel cycle")
+        self._add(g, SliderRow(self.store, "menu_dwell_sec", "Close by itself after", "0 keeps menus open", " s"), "timeout auto close dwell")
+
+    def _try_motion(self, *_):
+        if not island_running():
+            self.toast("The island is not running.")
+            return
+        self.store.flush()
+
+        def work():
+            time.sleep(0.15)
+            island_command("controlcenter")
+            time.sleep(1.5)
+            island_command("collapsed")
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- Lock screen
+    def _build_lock(self, page):
+        self._lock_scene = LockScene(self)
+        self._group(page).add(self._lock_scene)
+        g = self._group(page, "Look")
+        self._add(g, SliderRow(self.store, "lock_dim", "Darken wallpaper", "", " %"), "dim brightness")
+        self._add(g, SliderRow(self.store, "lock_clock_size", "Clock size", ""), "time big")
+        self._add(g, ToggleRow(self.store, "lock_show_date", "Show date"), "day")
+        self._add(g, ToggleRow(self.store, "lock_show_hint", "Show hint in the password field"), "prompt unlock")
+        g = self._group(page, "Try it")
+        row = Adw.ActionRow(title="Preview", subtitle="Shows it for 6 seconds without locking")
+        b = Gtk.Button(label="Preview", valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self._lock_command("lock-preview"))
+        row.add_suffix(b)
+        self._add(g, row, "test lock")
+        row = Adw.ActionRow(title="Lock now", subtitle="Your face or password opens it again")
+        b = Gtk.Button(label="Lock", valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self._lock_command("lockscreen"))
+        row.add_suffix(b)
+        self._add(g, row, "secure howdy")
+
+    def _lock_command(self, word):
+        if not island_running():
+            self.toast("The island is not running.")
+            return
+        self.store.flush()
         try:
-            subprocess.run([ISLAND_BIN, word],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=3, check=True)
-            self.flash(self._island_status, f"{label} panel opened on the island.")
-        except Exception:
-            self.flash(self._island_status, f"Could not open {label}.", ok=False)
+            subprocess.Popen([ISLAND_BIN, word], start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.toast("The lock screen did not start.")
 
-    def _deps_card(self):
-        card = self._card("Dependency check")
-        tools = [
-            ("mmsg", "App-to-app messages the island uses"),
-            ("wpctl", "Volume control"),
-            ("brightnessctl", "Screen brightness"),
-            ("playerctl", "Music player controls"),
-            ("swaync-client", "Notifications"),
-            ("cliphist", "Clipboard history"),
-            ("wtype", "Types text into apps for you"),
-            ("mango", "The window manager itself"),
-        ]
-        for name, desc in tools:
-            ok = shutil.which(name) is not None
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row.append(self._dot(ok))
-            row.append(Gtk.Label(label=name, xalign=0))
-            d = Gtk.Label(label=desc if ok else f"{desc} — not found on this system",
-                          xalign=0)
-            d.add_css_class("row-value")
-            d.set_hexpand(True)
-            row.append(d)
-            card.append(row)
-        return card
+    # ---------- Shortcuts
+    def _build_keys(self, page):
+        add = Gtk.Button(child=Adw.ButtonContent(icon_name="list-add-symbolic", label="Add"), valign=Gtk.Align.CENTER)
+        add.add_css_class("flat")
+        add.connect("clicked", lambda *_: self._edit_shortcut(None))
+        self._keys_group = self._group(page, "Island", "Select one to change it. Super is the Windows key.", add)
+        self._keys_rows = []
+        self._finds.append(("Shortcuts", "keyboard keys bind hotkey super", "keys", self._keys_group))
+        self._fill_shortcuts()
+        g = self._group(page, "Desktop")
+        row = Adw.ActionRow(title="All shortcuts", subtitle="Everything MangoWM listens to", activatable=True)
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        row.connect("activated", self._all_shortcuts)
+        self._add(g, row, "list mango keyboard")
 
-    # ---------- Dictation & API key ----------
+    def _fill_shortcuts(self):
+        for row in self._keys_rows:
+            self._keys_group.remove(row)
+        self._shortcuts = parse_dynamite_lines()
+        self._keys_rows = []
+        for i, item in enumerate(self._shortcuts):
+            word = item["cmd"].split()[-1] if item["cmd"].split() else ""
+            title = dict(ACTIONS).get(word, FRIENDLY.get(word, item["cmd"]))
+            row = Adw.ActionRow(title=GLib.markup_escape_text(title), activatable=True)
+            row.add_suffix(keycaps(combo_parts(item["combo"])))
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            row.connect("activated", lambda _r, n=i: self._edit_shortcut(n))
+            self._keys_group.add(row)
+            self._keys_rows.append(row)
+        if not self._shortcuts:
+            row = Adw.ActionRow(title="No shortcuts yet", subtitle="Add one to open the island from the keyboard.")
+            self._keys_group.add(row)
+            self._keys_rows.append(row)
+
+    def _edit_shortcut(self, index):
+        rows = list(self._shortcuts)
+
+        def save(row):
+            if index is None:
+                rows.append(row)
+            else:
+                rows[index] = row
+            self._save_shortcuts(rows)
+
+        def remove():
+            del rows[index]
+            self._save_shortcuts(rows)
+        ShortcutDialog(self, None if index is None else rows[index], save, remove).present(self)
+
+    def _save_shortcuts(self, rows):
+        before = list(self._shortcuts)
+        result = save_shortcuts(rows)
+        self._fill_shortcuts()
+        if not result.startswith("Saved"):
+            dialog = Adw.AlertDialog(heading="Shortcut not saved", body=result)
+            dialog.add_response("ok", "OK")
+            dialog.present(self)
+            return
+        self._reload_mango()
+        self.toast("Shortcuts saved", "Undo", lambda: (save_shortcuts(before), self._fill_shortcuts(), self._reload_mango()))
+
+    @staticmethod
+    def _reload_mango():
+        if shutil.which("mmsg"):
+            subprocess.Popen(["mmsg", "dispatch", "reload_config"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def _all_shortcuts(self, *_):
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(description="Read only. They live in bind.conf.")
+        for caps, what in parse_all_shortcuts():
+            row = Adw.ActionRow(title=GLib.markup_escape_text(nice_name(what) if what.islower() else what))
+            row.add_suffix(keycaps([p.strip() for p in caps.split(" + ")]))
+            group.add(row)
+        page.add(group)
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        self.nav.push(Adw.NavigationPage(child=view, title="All shortcuts"))
+
+    # ---------- Dictation
     def _build_dictation(self, page):
-        svc = self._card("Dictation service")
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._dict_dot = self._dot(True)
-        self._dict_state = Gtk.Label(label="…", xalign=0)
-        self._dict_state.add_css_class("row-label")
-        self._dict_state.set_hexpand(True)
-        row.append(self._dict_dot)
-        row.append(self._dict_state)
-        svc.append(row)
-        hint = Gtk.Label(
-            label="Hold Super + D to speak. Release to type the transcript into the focused app.",
-            xalign=0, wrap=True)
-        hint.add_css_class("hint")
-        svc.append(hint)
-        self._dict_btn = Gtk.Button(label="Restart dictation")
-        self._dict_btn.add_css_class("solid")
-        self._dict_btn.set_halign(Gtk.Align.START)
-        self._dict_btn.connect("clicked", self._dictation_action)
-        svc.append(self._dict_btn)
-        page.append(svc)
+        g = self._group(page, "", "Hold Super + D and speak. Let go, and the text is typed where your cursor is.")
+        self._dict_row = Adw.ActionRow(title="Dictation")
+        self._dict_button = Gtk.Button(valign=Gtk.Align.CENTER)
+        self._dict_button.connect("clicked", self._dictation_action)
+        self._dict_row.add_suffix(self._dict_button)
+        self._add(g, self._dict_row, "voice speech microphone typing service restart")
 
-        key = self._card("Gemini API key")
-        entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._key_entry = Gtk.Entry(visibility=False)
-        self._key_entry.set_hexpand(True)
-        self._key_entry.set_placeholder_text("Paste your Gemini API key here")
-        self._key_entry.connect("changed", lambda *_: self._update_key_status())
-        eye = Gtk.Button(label="Show")
-        eye.add_css_class("plain")
-        eye.set_valign(Gtk.Align.CENTER)
-        eye.connect("clicked", self._toggle_key_visibility)
-        entry_row.append(self._key_entry)
-        entry_row.append(eye)
-        key.append(entry_row)
-        self._key_status = self._status_label()
-        key.append(self._key_status)
-        link = Gtk.LinkButton(uri="https://aistudio.google.com/api-keys",
-                              label="Get a Gemini API key from Google AI Studio")
-        link.set_halign(Gtk.Align.START)
-        key.append(link)
-        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        save_b = Gtk.Button(label="Save key")
-        save_b.add_css_class("solid")
-        save_b.connect("clicked", self._save_key)
-        clear_b = Gtk.Button(label="Clear key")
-        clear_b.add_css_class("danger")
-        clear_b.connect("clicked", self._clear_key)
-        btns.append(save_b)
-        btns.append(clear_b)
-        key.append(btns)
-        note = Gtk.Label(
-            label=f"Stored on this machine only (~/.config/static-dictation/gemini_api_key, "
-                  "permissions 600). It is never logged or printed.",
-            xalign=0, wrap=True)
-        note.add_css_class("hint")
-        key.append(note)
-        page.append(key)
-        page.append(Gtk.Box(vexpand=True))
+        link = Gtk.LinkButton(uri="https://aistudio.google.com/api-keys", label="Get a key", valign=Gtk.Align.CENTER)
+        g = self._group(page, "Gemini API key", "Turns speech into text. The key stays on this computer.", link)
+        self._key_row = Adw.ActionRow(title="Saved key")
+        self._key_remove = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER)
+        self._key_remove.connect("clicked", self._ask_remove_key)
+        self._key_row.add_suffix(self._key_remove)
+        self._add(g, self._key_row, "gemini api google")
+        self._key_entry = Adw.PasswordEntryRow(title="New key", show_apply_button=True)
+        self._key_entry.connect("apply", self._save_key)
+        self._add(g, self._key_entry, "gemini api paste")
 
-        self._key_entry.set_text(read_api_key())
+    def _refresh_dictation(self):
+        def work():
+            GLib.idle_add(show, dictation_running())
 
-    def _toggle_key_visibility(self, btn):
-        vis = self._key_entry.get_visibility()
-        self._key_entry.set_visibility(not vis)
-        btn.set_label("Hide" if not vis else "Show")
+        def show(running):
+            self._dict_row.set_subtitle("Ready" if running else "Not running")
+            self._dict_button.set_label("Restart" if running else "Start")
+            return GLib.SOURCE_REMOVE
+        threading.Thread(target=work, daemon=True).start()
+        has = bool(read_api_key())
+        self._key_row.set_subtitle("Ready to use" if has else "None. Dictation needs one to work.")
+        self._key_remove.set_visible(has)
 
-    def _refresh_dictation_ui(self):
-        running = dictation_running()
-        self._dict_dot.remove_css_class("ok")
-        self._dict_dot.remove_css_class("bad")
-        self._dict_dot.add_css_class("ok" if running else "bad")
-        if running:
-            self._dict_state.set_label("Running — hold Super + D to talk")
-            self._dict_btn.set_label("Restart dictation")
-        else:
-            self._dict_state.set_label(
-                "Stopped" + (" (the service will restart it shortly)"
-                             if dictation_supervisor_running() else ""))
-            self._dict_btn.set_label("Start dictation")
-        self._update_key_status()
+    def _dictation_action(self, _button):
+        self._dict_button.set_sensitive(False)
+        self._dict_row.set_subtitle("Starting…")
 
-    def _update_key_status(self):
-        text = self._key_entry.get_text().strip()
-        if text and text != read_api_key():
-            self.flash(self._key_status,
-                       f"New key ready to save ({len(text)} characters — not stored "
-                       "until you press Save key).")
-        else:
-            self._key_status.set_label(api_key_info())
+        def work():
+            restart_dictation_binary() if dictation_running() else start_dictation_service()
+            time.sleep(1.5)
+            GLib.idle_add(done)
 
-    def _dictation_action(self, _btn):
-        was_running = dictation_running()
-        if was_running:
-            restart_dictation_binary()
-            self.flash(self._key_status,
-                       "Restarting — the service brings it back in about a second.")
-        else:
-            start_dictation_service()
-            self.flash(self._key_status, "Starting dictation service…")
-        self._refresh_dictation_dot_only()
-        GLib.timeout_add(1500, self._dictation_status_timer)
+        def done():
+            self._dict_button.set_sensitive(True)
+            self._refresh_dictation()
+            return GLib.SOURCE_REMOVE
+        threading.Thread(target=work, daemon=True).start()
 
-    def _dictation_status_timer(self):
-        self._refresh_dictation_ui()
-        return GLib.SOURCE_REMOVE
-
-    def _refresh_dictation_dot_only(self):
-        running = dictation_running()
-        self._dict_dot.remove_css_class("ok")
-        self._dict_dot.remove_css_class("bad")
-        self._dict_dot.add_css_class("ok" if running else "bad")
-        self._dict_btn.set_label("Restart dictation" if running else "Start dictation")
-
-    def _save_key(self, _btn):
-        key = self._key_entry.get_text().strip()
+    def _save_key(self, entry):
+        key = entry.get_text().strip()
         if not key:
-            self.flash(self._key_status, "Paste a key first (or use Clear key).",
-                       ok=False)
             return
         save_api_key(key)
-        restart_dictation_binary()  # supervisor re-reads the key on start
-        self._refresh_dictation_ui()
-        self.flash(self._key_status, "Key saved and dictation restarted with it.")
+        entry.set_text("")
+        self._dictation_action(None)
+        self._refresh_dictation()
+        self.toast("Key saved")
 
-    def _clear_key(self, _btn):
-        clear_api_key()
-        self._key_entry.set_text("")
-        restart_dictation_binary()
-        self._refresh_dictation_ui()
-        self.flash(self._key_status,
-                   "Key removed — dictation will not transcribe until you add one.")
+    def _ask_remove_key(self, _button):
+        dialog = Adw.AlertDialog(heading="Remove the key?",
+                                 body="Dictation stops working until you add another one. "
+                                      "You can get a new key from Google AI Studio.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Remove")
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
 
-    # ---------- Keyboard ----------
-    def _build_keys(self, page):
-        card = self._card("Island shortcuts")
-        hint = Gtk.Label(
-            label="Super is the Windows key. Other desktop shortcuts stay unchanged.",
-            xalign=0, wrap=True)
-        hint.add_css_class("hint")
-        card.append(hint)
-        self._dyn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        card.append(self._dyn_box)
-        add_b = Gtk.Button(label="+ Add shortcut")
-        add_b.add_css_class("plain")
-        add_b.set_halign(Gtk.Align.START)
-        add_b.connect("clicked", lambda *_: self._dyn_row("SUPER+C",
-                                                           ACTION_CMD["launcher"]))
-        card.append(add_b)
-        page.append(card)
+        def answered(_d, answer):
+            if answer == "remove":
+                clear_api_key()
+                self._dictation_action(None)
+                self._refresh_dictation()
+        dialog.connect("response", answered)
+        dialog.present(self)
 
-        exp = Gtk.Expander(label="Show all shortcuts (read-only)")
-        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        inner.add_css_class("card")
-        for keycap, desc in parse_all_shortcuts():
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            cap = Gtk.Label(label=keycap, xalign=0)
-            cap.add_css_class("keycap")
-            cap.set_valign(Gtk.Align.CENTER)
-            d = Gtk.Label(label=desc, xalign=0)
-            d.add_css_class("row-value")
-            row.append(cap)
-            row.append(d)
-            inner.append(row)
-        exp.set_child(inner)
-        page.append(exp)
-
-        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        save_b = Gtk.Button(label="Save shortcuts")
-        save_b.add_css_class("solid")
-        save_b.connect("clicked", self._save_keys_ui)
-        reset_b = Gtk.Button(label="Revert changes")
-        reset_b.add_css_class("plain")
-        reset_b.connect("clicked", lambda *_: self._rebuild_dyn_rows(""))
-        btns.append(save_b)
-        btns.append(reset_b)
-        page.append(btns)
-        self._keys_status = self._status_label()
-        page.append(self._keys_status)
-        page.append(Gtk.Box(vexpand=True))
-        self._rebuild_dyn_rows("")
-
-    def _dyn_row(self, combo_text, cmd):
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        entry = Gtk.Entry()
-        entry.set_text(combo_text)
-        entry.set_size_request(130, -1)
-        entry.set_tooltip_text("Key combo, e.g.  SUPER + M   (Super/Alt/Ctrl/Shift + key)")
-        combo_box = Gtk.ComboBoxText()
-        combo_box.append_text("Custom command…")
-        known = next((i + 1 for i, (w, _) in enumerate(ACTIONS)
-                      if ACTION_CMD[w] == cmd or cmd.endswith("/dynamite-rust " + w)), -1)
-        for _, label in ACTIONS:
-            combo_box.append_text(label)
-        combo_box.set_active(known if known >= 0 else 0)
-        cmd_entry = Gtk.Entry()
-        cmd_entry.set_text(cmd if known < 0 else "")
-        cmd_entry.set_hexpand(True)
-        cmd_entry.set_visible(known < 0)
-        cmd_entry.set_placeholder_text("Command to run, e.g. foot")
-        combo_box.connect("changed",
-                          lambda cb: cmd_entry.set_visible(cb.get_active() == 0))
-        rem = Gtk.Button(label="✕")
-        rem.add_css_class("plain")
-        rem.set_tooltip_text("Remove this shortcut")
-        row.append(entry)
-        row.append(combo_box)
-        row.append(cmd_entry)
-        row.append(rem)
-        self._dyn_box.append(row)
-        ref = (entry, combo_box, cmd_entry, row)
-        self._dyn_widgets.append(ref)
-        rem.connect("clicked", lambda *_b, r=ref: self._drop_dyn_row(r))
-
-    def _drop_dyn_row(self, ref):
-        self._dyn_box.remove(ref[3])
-        if ref in self._dyn_widgets:
-            self._dyn_widgets.remove(ref)
-
-    def _rebuild_dyn_rows(self, status=""):
-        for ref in list(self._dyn_widgets):
-            self._drop_dyn_row(ref)
-        for row in parse_dynamite_lines():
-            self._dyn_row(row["combo"], row["cmd"])
-        self._keys_status.set_label(status)
-
-    def _collect_dyn_rows(self):
-        rows = []
-        for entry, combo_box, cmd_entry, _row in self._dyn_widgets:
-            active = combo_box.get_active()
-            if active > 0:
-                word = ACTIONS[active - 1][0]
-                rows.append({"combo": entry.get_text(), "cmd": ACTION_CMD[word],
-                             "raw": ""})
-            else:
-                cmd = cmd_entry.get_text().strip()
-                if cmd:
-                    rows.append({"combo": entry.get_text(), "cmd": cmd, "raw": ""})
-        return rows
-
-    def _save_keys_ui(self, _btn):
-        result = save_shortcuts(self._collect_dyn_rows())
-        if result.startswith("Saved"):
-            self._rebuild_dyn_rows()
-            self.flash(self._keys_status,
-                      result + " — reload MangoWM (Super + R) to make it live.")
-        else:
-            self.flash(self._keys_status, result, ok=False)
-
-    # ---------- Island ----------
-    def _build_island(self, page):
-        self._island_clock_preview = Gtk.Label(halign=Gtk.Align.CENTER)
-        self._island_clock_preview.add_css_class("clock-pill")
-        page.append(self._island_clock_preview)
-        page.append(self._island_controls_card())
-        page.append(self._island_theme_card())
-
-    def _build_motion(self, page):
-        card = self._card("Motion and bounce")
-        controls = [
-            ("slider", "anim_ms", "Animation time",
-             "Base opening time in milliseconds. 160 is calibrated; 0 is instant."),
-            ("slider", "motion_energy", "Spring energy",
-             "Lower is calm and damped, higher is bouncier and more liquid."),
-            ("slider", "menu_dwell_sec", "Auto-close after a click",
-             "Seconds before an idle menu closes. 0 disables automatic closing."),
-            ("switch", "hover_open", "Open panels on hover",
-             "Touching the island opens the selected panel without a click."),
-            ("switch", "scroll_cycle", "Mouse wheel cycles panels",
-             "Scroll over the island to move through every menu."),
-        ]
-        for ctrl in controls:
-            card.append(self._make_control(ctrl))
-        card.append(self._combo_control("Panel opened on hover",
-                                        [("", "Default (control center)")]
-                                        + list(HOVER_STATES),
-                                        "hover_state"))
-        note = Gtk.Label(
-            label="Changes are retargeted live, even while a panel is still moving. "
-                  "Menu switches cancel the previous auto-close timer.",
-            xalign=0, wrap=True)
-        note.add_css_class("hint")
-        card.append(note)
-        page.append(card)
-
-    def _build_lock(self, page):
-        preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        preview.add_css_class("lock-preview")
-        self._preview_style = Gtk.CssProvider()
-        preview.get_style_context().add_provider(
-            self._preview_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
-        self._lock_preview_clock = Gtk.Label(halign=Gtk.Align.CENTER)
-        self._lock_preview_clock.add_css_class("lock-preview-clock")
-        preview.append(self._lock_preview_clock)
-        self._lock_preview_date = Gtk.Label(halign=Gtk.Align.CENTER)
-        self._lock_preview_date.add_css_class("lock-preview-date")
-        preview.append(self._lock_preview_date)
-        self._lock_preview_field = Gtk.Label(label="Unlock Surface",
-                                             halign=Gtk.Align.CENTER)
-        self._lock_preview_field.add_css_class("lock-preview-field")
-        preview.append(self._lock_preview_field)
-        page.append(preview)
-
-        card = self._card("Lock appearance")
-        for ctrl in [
-            ("slider", "lock_dim", "Wallpaper dimming",
-             "Darkens the wallpaper behind the native lock text."),
-            ("slider", "lock_clock_size", "Clock size",
-             "Native Hyprlock text size. Crisp at every display scale."),
-            ("switch", "lock_show_date", "Show date",
-             "Adds a live date line beneath the clock."),
-            ("switch", "lock_show_hint", "Show unlock hint",
-             "Shows a subtle prompt inside the password field."),
-        ]:
-            card.append(self._make_control(ctrl))
-        page.append(card)
-
-        actions = self._card("Try it safely")
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        preview_b = Gtk.Button(label="Preview for 6 seconds")
-        preview_b.add_css_class("plain")
-        preview_b.connect("clicked", self._preview_lock)
-        lock_b = Gtk.Button(label="Lock now")
-        lock_b.add_css_class("solid")
-        lock_b.connect("clicked", self._lock_now)
-        row.append(preview_b)
-        row.append(lock_b)
-        actions.append(row)
-        note = Gtk.Label(
-            label="Both actions save your settings. Preview leaves your desktop unlocked. "
-                  "Lock now requires your face or password to return.",
-            xalign=0, wrap=True)
-        note.add_css_class("hint")
-        actions.append(note)
-        page.append(actions)
-
-    def _build_power(self, page):
-        page.append(self._caffeine8_row())
-        note = self._card("What changes")
-        for text in (
-            "On: caffeine8 keeps the display and computer awake when the lid closes. "
-            "The lease belongs only to this running island process.",
-            "Off: releasing the lease restores your existing lid, sleep and fast-wake "
-            "setup. No system policy file, drop-in or idle timer is edited.",
-            "This is session-scoped on purpose. Logging out or stopping the island "
-            "always releases it, so a crash cannot leave the lid override behind.",
-        ):
-            lab = Gtk.Label(label=text, xalign=0, wrap=True)
-            lab.add_css_class("hint")
-            note.append(lab)
-        page.append(note)
-
-    def _island_controls_card(self):
-        card = self._card("Size and behaviour")
-        controls = [
-            ("slider", "collapsed_width", "Pill width",
-             "How wide the island is when closed"),
-            ("slider", "bar_height", "Pill height", "Thickness of the pill"),
-            ("slider", "gap_top", "Gap from the top",
-             "Space between the screen edge and the pill"),
-            ("slider", "expanded_height", "Panel height",
-             "Taller or shorter open panels"),
-            ("slider", "inner_padding", "Inner padding",
-             "Breathing room inside the panels"),
-            ("switch", "clock_24h", "24-hour clock",
-             "Also controls the clock and date format on the lock screen."),
-        ]
-        for ctrl in controls:
-            card.append(self._make_control(ctrl))
-        self._refresh_clock_preview()
-        return card
-
-    def _refresh_clock_preview(self):
-        if not getattr(self, "_island_clock_preview", None):
+    # ---------- Power, at the top of System
+    def _refresh_power(self):
+        if self._awake_busy:
             return
-        now = GLib.DateTime.new_now_local()
-        fmt = "%H:%M" if self.values.get("clock_24h", 1) else "%I:%M %p"
-        self._island_clock_preview.set_label(now.format(fmt))
-        self._island_clock_preview.set_size_request(min(400, int(self.values["collapsed_width"])),
-                                                    int(self.values["bar_height"]))
+        status, running = caffeine8_status(), island_running()
+        self._awake_syncing = True
+        self._awake.set_active(status == "on")
+        self._awake_syncing = False
+        self._awake.set_sensitive(running and status != "starting")
+        self._awake.set_subtitle(
+            "The island is not running" if not running else
+            {"starting": "Starting…", "unavailable": "The system refused. Try again after logging in on this screen.",
+             "on": "On until you log out or the island stops"}.get(
+                status, "For this session only. Your sleep settings stay as they are."))
 
-    def _island_theme_card(self):
-        card = self._card("Look — theme and wallpaper")
-        card.append(self._combo_control("Menu style", STYLES, "style"))
-        card.append(self._combo_control("Island theme", self._theme_options(),
-                                        "theme"))
-        wallpaper = Gtk.Button(label="Browse wallpapers on the island")
-        wallpaper.add_css_class("plain")
-        wallpaper.connect("clicked", lambda _btn: self._show_panel("wallpaper", "Wallpaper"))
-        card.append(wallpaper)
-        hint = Gtk.Label(label="Applied when you press Apply — the island reloads "
-                               "and re-skins itself.", xalign=0, wrap=True)
-        hint.add_css_class("hint")
-        card.append(hint)
-        return card
+    def _set_awake(self, *_):
+        if self._awake_syncing:
+            return
+        self._awake_busy, on = True, self._awake.get_active()
+        self._awake.set_sensitive(False)
 
-    def _theme_options(self):
-        opts = [("", "Default"), ("auto", "Automatic from wallpaper"),
-                ("obsidian", "Solid black")]
-        try:
-            with open(LIB_THEMES, encoding="utf-8") as fh:
-                opts += [(n, n) for n in json.load(fh)["themes"] if n not in ("auto", "obsidian")]
-        except Exception:
+        def work():
+            set_caffeine8(on)
+            GLib.idle_add(done)
+
+        def done():
+            self._awake_busy = False
+            self._refresh_power()
+            return GLib.SOURCE_REMOVE
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- System
+    def _build_system(self, page):
+        g = self._group(page, "Power")
+        self._awake = Adw.SwitchRow(title="Stay awake with the lid closed")
+        self._awake_busy = self._awake_syncing = False
+        self._awake.connect("notify::active", self._set_awake)
+        self._add(g, self._awake, "caffeine caffeine8 sleep lid battery power")
+
+        g = self._group(page, "Services")
+        self._services = {}
+        for key, title in (("island", "Dynamite Island"), ("wm", "MangoWM"), ("dictation", "Dictation")):
+            row = Adw.ActionRow(title=title)
+            icon, label = Gtk.Image(), Gtk.Label()
+            row.add_suffix(label)
+            row.add_suffix(icon)
+            self._services[key] = (icon, label)
+            self._add(g, row, "status running health")
+        row = Adw.ActionRow(title="Reload the island", subtitle="Reads its settings again")
+        b = Gtk.Button(label="Reload", valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self.toast(
+            "Island reloaded" if island_command("reload") else "The island is not running."))
+        row.add_suffix(b)
+        self._add(g, row, "restart refresh")
+
+        g = self._group(page, "Open a menu", "See it on the island right away.")
+        flow = self._flow(3, 3)
+        for word, label in MENUS:
+            b = Gtk.Button(label=label, height_request=42)
+            b.connect("clicked", lambda _b, w=word: self._open_menu(w))
+            child = Gtk.FlowBoxChild(child=b, focusable=False)
+            flow.append(child)
+        g.add(flow)
+        self._finds.append(("Open a menu", " ".join(l for _w, l in MENUS), self._building, flow))
+
+        g = self._group(page, "More")
+        row = Adw.ActionRow(title="Displays", subtitle="Scale and resolution", activatable=True)
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        row.connect("activated", lambda *_: self._open_menu("displays"))
+        self._add(g, row, "screen monitor scaler resolution")
+        missing = [name for name, _ in TOOLS if shutil.which(name) is None]
+        tools = Adw.ExpanderRow(title="Installed tools", subtitle=(
+            "Everything is here" if not missing else "Missing: " + ", ".join(missing)))
+        for name, what in TOOLS:
+            row = Adw.ActionRow(title=what, subtitle=name)
+            icon = Gtk.Image(icon_name="object-select-symbolic" if name not in missing else "dialog-warning-symbolic")
+            icon.add_css_class("state-good" if name not in missing else "state-bad")
+            icon.update_property([Gtk.AccessibleProperty.LABEL], ["Missing" if name in missing else "Installed"])
+            row.add_suffix(icon)
+            tools.add_row(row)
+        self._add(g, tools, "dependencies programs mmsg wpctl cliphist")
+
+    def _open_menu(self, word):
+        if word == "displays":
+            try:
+                subprocess.Popen([os.path.join(HOME, ".local", "bin", "scaler")], start_new_session=True)
+            except OSError:
+                self.toast("The display settings are not installed.")
+        else:
+            def work():
+                if not island_command(word):
+                    GLib.idle_add(lambda: self.toast("The island is not running.") and False)
+            threading.Thread(target=work, daemon=True).start()
+
+    def _refresh_system(self):
+        self._refresh_power()
+
+        def work():
+            wm = subprocess.run(["pgrep", "-x", "mango"], capture_output=True).returncode == 0
+            GLib.idle_add(show, {"island": island_running(), "wm": wm, "dictation": dictation_running()})
+
+        def show(states):
+            for key, (icon, label) in self._services.items():
+                on = states[key]
+                label.set_label("Running" if on else "Stopped")
+                icon.set_from_icon_name("object-select-symbolic" if on else "dialog-warning-symbolic")
+                for w in (icon, label):
+                    w.remove_css_class("state-good")
+                    w.remove_css_class("state-bad")
+                    w.add_css_class("state-good" if on else "state-bad")
+            return GLib.SOURCE_REMOVE
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- keeping up
+    def _refresh(self, name):
+        call = getattr(self, f"_refresh_{name}", None)
+        if call:
+            call()
+
+    def _every_second(self):
+        name = self.visible_page()
+        if name == "system":
+            self._refresh_power()
+        minute = time.localtime().tm_min
+        if minute != self._minute:
+            self._minute = minute
+            self.store._tell({"clock_24h"})
+        return GLib.SOURCE_CONTINUE
+
+    def _closing(self, *_):
+        self.store.flush()
+        GLib.source_remove(self._tick)
+        return False
+
+    # ---------- search
+    def _start_search(self, *_):
+        self.split.set_show_content(False)
+        self.search.grab_focus()
+
+    def _searched(self, entry):
+        words = entry.get_text().lower().split()
+        if not words:
+            self.side.set_visible_child_name("pages")
+            return
+        while self._build_next() == GLib.SOURCE_CONTINUE:
             pass
-        cur = self.values.get("theme", "")
-        if cur and not any(n == cur for n, _ in opts):
-            opts.append((cur, f"{cur} (current)"))
-        return opts
+        self.results.remove_all()
+        titles = {p[0]: p[2] for p in self.PAGES if p}
+        hits = []
+        for title, extra, page, widget in self._finds:
+            hay = f"{title} {extra} {titles[page]}".lower()
+            if all(w in hay for w in words):
+                hits.append((not title.lower().startswith(words[0]), words[0] not in title.lower(), title, page, widget))
+        hits.sort(key=lambda h: h[:2])
+        for _a, _b, title, page, widget in hits:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=4, margin_bottom=4)
+            box.append(Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END))
+            where = Gtk.Label(label=titles[page], xalign=0)
+            where.add_css_class("dim-label")
+            where.add_css_class("caption")
+            box.append(where)
+            row = Gtk.ListBoxRow(child=box)
+            row.target = (page, widget)
+            self.results.append(row)
+        self.side.set_visible_child_name("results" if hits else "nothing")
 
-    def _combo_control(self, label, options, key):
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        lab = Gtk.Label(label=label, xalign=0)
-        lab.add_css_class("row-label")
-        lab.set_hexpand(True)
-        head.append(lab)
-        combo = Gtk.ComboBoxText()
-        current = self.values.get(key, "")
-        active = 0
-        for i, (value, text) in enumerate(options):
-            combo.append(value, text)
-            if value == current:
-                active = i
-        combo.set_active(active)
-        combo.set_hexpand(True)
-        combo.connect("changed", self._on_combo, key)
-        head.append(combo)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        box.append(head)
-        self._island_combo_refs.append((key, combo))
-        return box
+    def _open_first_result(self):
+        row = self.results.get_row_at_index(0)
+        if row and self.side.get_visible_child_name() == "results":
+            self._go_to(row.target)
 
-    def _on_combo(self, combo, key):
-        self.values[key] = combo.get_active_id() or ""
-        self._mark_island_dirty(True)
+    def _go_to(self, target):
+        page, widget = target
+        self.show_page(page)
 
-    def _make_control(self, ctrl):
-        kind, key, label, hint = ctrl
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        box.add_css_class("setting-row")
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        lab = Gtk.Label(label=label, xalign=0)
-        lab.add_css_class("row-label")
-        lab.set_hexpand(True)
-        top.append(lab)
-        box.append(top)
-        if kind == "slider":
-            _, _, lo, hi, step = KEYS[key]
-            val = Gtk.Label(label=str(int(self.values[key])), xalign=1, width_chars=5)
-            val.add_css_class("row-value")
-            top.append(val)
-            adj = Gtk.Adjustment(value=float(self.values[key]), lower=lo,
-                                 upper=hi, step_increment=step,
-                                 page_increment=step * 10)
-            scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL,
-                              adjustment=adj)
-            scale.set_draw_value(False)
-            scale.set_hexpand(True)
-            scale.connect("value-changed", self._on_slider, key, val)
-            box.append(scale)
-            self._island_sliders.append((key, scale, val))
-        else:
-            sw = Gtk.Switch()
-            sw.set_active(bool(self.values[key]))
-            sw.set_valign(Gtk.Align.CENTER)
-            sw.connect("notify::active", self._on_switch, key)
-            top.append(sw)
-            self._island_switches.append((key, sw))
-        if hint:
-            h = Gtk.Label(label=hint, xalign=0, wrap=True)
-            h.add_css_class("hint")
-            box.append(h)
-        return box
+        def point():
+            (widget.grab_focus if widget.get_focusable() else lambda: widget.child_focus(Gtk.DirectionType.TAB_FORWARD))()
+            if isinstance(widget, Gtk.ListBoxRow):
+                widget.add_css_class("found")
+                GLib.timeout_add(1100, lambda: widget.remove_css_class("found"))
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(120, point)
 
-    def _on_slider(self, scale, key, val_label):
-        v = int(round(scale.get_value()))
-        val_label.set_label(str(v))
-        self.values[key] = v
-        if key in ("bar_height", "collapsed_width"):
-            self._refresh_clock_preview()
-        if key.startswith("lock_"):
-            self._refresh_lock_preview()
-        self._mark_island_dirty(True)
+    # ---------- menu
+    def _ask_reset(self, *_):
+        dialog = Adw.AlertDialog(heading="Reset settings?",
+                                 body="Size, motion, clock and lock screen go back to how they came. Your style, "
+                                      "colours, wallpaper, shortcuts and API key stay.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("reset", "Reset")
+        dialog.set_response_appearance("reset", Adw.ResponseAppearance.DESTRUCTIVE)
 
-    def _on_switch(self, switch, _pspec, key):
-        self.values[key] = bool(switch.get_active())
-        if key == "clock_24h":
-            self._refresh_clock_preview()
-            self._refresh_lock_preview()
-        elif key.startswith("lock_"):
-            self._refresh_lock_preview()
-        self._mark_island_dirty(True)
+        def answered(_d, answer):
+            if answer == "reset":
+                keys = [*KEY_ORDER, "hover_state"]
+                before = {k: self.store.values[k] for k in keys}
+                self.store.set_many({k: DEFAULTS[k] for k in keys})
+                self.toast("Settings reset", "Undo", lambda: self.store.set_many(before))
+        dialog.connect("response", answered)
+        dialog.present(self)
 
-    def _mark_island_dirty(self, dirty):
-        if not dirty:
-            self.saved_values = self.values.copy()
-        if hasattr(self, "apply_button"):
-            self.apply_button.set_sensitive(self.values != self.saved_values)
+    def _about(self, *_):
+        Adw.AboutDialog(application_name="Dynamite", application_icon="preferences-system",
+                        version=APP_VERSION, developer_name="xBeurre",
+                        comments="Settings for the Dynamite island on MangoWM.",
+                        website="https://github.com/xBeurre/dynamite-island",
+                        issue_url="https://github.com/xBeurre/dynamite-island/issues").present(self)
 
-    def _caffeine8_row(self):
-        card = self._card("Session lid control")
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        label_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        label_box.set_hexpand(True)
-        lab = Gtk.Label(label="caffeine8", xalign=0)
-        lab.add_css_class("row-label")
-        label_box.append(lab)
-        desc = Gtk.Label(label="Keep the Surface and display awake with the lid closed", xalign=0)
-        desc.add_css_class("hint")
-        label_box.append(desc)
-        top.append(label_box)
-        sw = Gtk.Switch()
-        sw.set_valign(Gtk.Align.CENTER)
-        top.append(sw)
-        card.append(top)
-        self._caffeine8_status = Gtk.Label(xalign=0, wrap=True)
-        self._caffeine8_status.add_css_class("hint")
-        card.append(self._caffeine8_status)
-        self._caffeine8_switch = sw
-        self._caffeine8_syncing = False
-        sw.connect("notify::active", self._on_caffeine8)
-        self._sync_caffeine8_ui(caffeine8_status())
-        return card
-
-    def _sync_caffeine8_ui(self, status):
-        self._caffeine8_syncing = True
-        self._caffeine8_switch.set_active(status == "on")
-        self._caffeine8_switch.set_sensitive(island_running() and status != "starting")
-        self._caffeine8_syncing = False
-        messages = {
-            "on": "On — closing the lid keeps the Surface and display running.",
-            "off": "Off — closing the lid follows your optimized sleep and wake setup.",
-            "starting": "Starting the session-only lid inhibitor…",
-            "unavailable": "Unavailable — the desktop denied the request. Try again from your local session.",
-        }
-        self._caffeine8_status.set_label(messages.get(status, messages["off"]) if island_running()
-                                        else "Start Dynamite Island to use caffeine8.")
-
-    def _on_caffeine8(self, switch, _pspec):
-        if self._caffeine8_syncing:
-            return
-        self._caffeine8_pending = True
-        desired = bool(switch.get_active())
-        switch.set_sensitive(False)
-        self._caffeine8_status.set_label("Applying caffeine8…")
-        def worker():
-            result = set_caffeine8(desired)
-            GLib.idle_add(self._caffeine8_done, result)
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _caffeine8_done(self, status):
-        self._caffeine8_pending = False
-        self._sync_caffeine8_ui(status)
-        return GLib.SOURCE_REMOVE
-
-    def _refresh_lock_preview(self):
-        clock = getattr(self, "_lock_preview_clock", None)
-        if clock is None:
-            return
-        now = GLib.DateTime.new_now_local()
-        fmt = "%H:%M" if self.values.get("clock_24h", 1) else "%I:%M %p"
-        clock.set_label(now.format(fmt))
-        size = int(self.values.get("lock_clock_size", 196))
-        pt = max(25, min(58, round(size * 0.22)))
-        self._lock_preview_clock.set_markup(
-            f'<span size="{pt * 1024}" weight="700">{now.format(fmt)}</span>')
-        if self.values.get("lock_show_date", 1):
-            self._lock_preview_date.set_label(now.format("%A, %B %-d"))
-            self._lock_preview_date.set_visible(True)
-        else:
-            self._lock_preview_date.set_visible(False)
-        hint = self.values.get("lock_show_hint", 1)
-        self._lock_preview_field.set_label("Unlock Surface" if hint else " ")
-        self._lock_preview_field.set_size_request(180, -1)
-        dim = int(self.values.get("lock_dim", 52))
-        shade = max(8, min(96, round(80 * (1 - dim / 100))))
-        self._preview_style.load_from_data(
-            f".lock-preview {{ background-color: rgb({shade},{shade},{shade + 3}); }}".encode())
-        self._lock_preview_clock.set_tooltip_text(f"Wallpaper dimming: {dim}%")
-
-    def _save_before_lock_action(self):
-        save_config(self.values, self.unknown)
-        poke_reload()
-        self.saved_values = self.values.copy()
-        self._mark_island_dirty(False)
-
-    def _preview_lock(self, _btn=None):
-        if not island_running():
-            self.flash(self._island_status,
-                       "Start Dynamite Island before previewing the lock screen.", ok=False)
-            return
-        try:
-            self._save_before_lock_action()
-            subprocess.run([ISLAND_BIN, "lock-preview"], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=3, check=True)
-        except (OSError, subprocess.SubprocessError):
-            self.flash(self._island_status, "Could not open the preview.", ok=False)
-            return
-        self.flash(self._island_status, "The preview closes in 6 seconds.")
-
-    def _lock_now(self, _btn=None):
-        if not island_running():
-            self.flash(self._island_status,
-                       "Start Dynamite Island before locking the session.", ok=False)
-            return
-        try:
-            self._save_before_lock_action()
-            subprocess.Popen([ISLAND_BIN, "lockscreen"], start_new_session=True,
-                             stdin=subprocess.DEVNULL)
-            self.flash(self._island_status,
-                       "Lock requested. Unlock with Howdy or your login password.")
-        except (OSError, subprocess.SubprocessError):
-            self.flash(self._island_status, "Could not start the lock screen.", ok=False)
-
-    def _apply_island(self, _btn):
-        save_config(self.values, self.unknown)
-        poke_reload()
-        self._mark_island_dirty(False)
-        self._refresh_lock_preview()
-        self.flash(
-            self._island_status,
-            "Saved — the island reloaded with the new settings"
-            if island_running() else
-            "Saved — the island will pick them up next time it starts")
-
-    def _reset_island(self, _btn):
-        for k, d in DEFAULTS.items():
-            self.values[k] = d
-        self._sync_island_widgets()
-        self._mark_island_dirty(True)
-        self.flash(self._island_status, "Defaults ready to apply.")
-
-    def _revert_island(self, _btn):
-        self.values, self.unknown = load_config()
-        self._sync_island_widgets()
-        self._mark_island_dirty(False)
-        self.flash(self._island_status, "Reverted to the saved configuration.")
-
-    def _sync_island_widgets(self):
-        for key, scale, val in self._island_sliders:
-            scale.set_value(float(self.values[key]))
-            val.set_label(str(int(self.values[key])))
-        for key, sw in self._island_switches:
-            sw.set_active(bool(self.values[key]))
-        for key, combo in self._island_combo_refs:
-            combo.set_active_id(self.values.get(key, ""))
-        self._refresh_clock_preview()
-        self._refresh_lock_preview()
-
-    # ---------- About ----------
-    def _build_about(self, page):
-        card = self._card(f"Dynamite Settings v{APP_VERSION}")
-        lines = [
-            "GTK4, Python, no install. Controls the Rust island (dynamite-rust) "
-            "on your MangoWM desktop: launcher, clipboard, music, themes, "
-            "wallpapers and lockscreen.",
-            f"Island config: {CONFIG_PATH}",
-            f"Keyboard config: {BIND_PATH}",
-            f"Gemini key: ~/.config/static-dictation/gemini_api_key",
-        ]
-        for text in lines:
-            lab = Gtk.Label(label=text, xalign=0, wrap=True)
-            lab.add_css_class("row-value")
-            card.append(lab)
-        running = island_running()
-        state = Gtk.Label(label="Island: running" if running
-                          else "Island: not running", xalign=0)
-        state.add_css_class("row-label")
-        card.append(state)
-        self._about_status = self._status_label()
-        card.append(self._about_status)
-        btn = Gtk.Button(label="Reload island now")
-        btn.add_css_class("plain")
-        btn.set_halign(Gtk.Align.START)
-        btn.connect("clicked", lambda *_: self._reload_about())
-        card.append(btn)
-        page.append(card)
-        page.append(Gtk.Box(vexpand=True))
-
-    def _reload_about(self):
-        running = island_running()
-        if running:
-            poke_reload()
-        self.flash(self._about_status,
-                   "Island reloaded." if running
-                   else "Island is not running — nothing to reload.",
-                   ok=running)
-
-    # ---------- navigation ----------
-    def _on_row_selected(self, _box, row):
-        if row is None:
-            return
-        if row.page_name in self.pending_pages:
-            title, subtitle, build = self.pending_pages.pop(row.page_name)
-            build(self._make_page(row.page_name, title, subtitle))
-        self.stack.set_visible_child_name(row.page_name)
-        if row.page_name == "home":
-            self._refresh_status()
-        elif row.page_name == "dictation":
-            self._refresh_dictation_ui()
-        elif row.page_name == "lock":
-            self._refresh_lock_preview()
-        elif row.page_name == "power":
-            self._sync_caffeine8_ui(caffeine8_status())
-
-    def _on_search(self, entry):
-        text = entry.get_text().lower()
-        child = self.sidebar.get_first_child()
-        first = None
-        while child is not None:
-            child.set_visible(not text or text in child.search_text)
-            if first is None and child.get_visible():
-                first = child
-            child = child.get_next_sibling()
-        if text and first:
-            self.sidebar.select_row(first)
+    def _open_uri(self, path):
+        Gtk.FileLauncher.new(Gio.File.new_for_path(path)).launch(self, None, None)
 
 
 def main():
-    page = "home"
     args = sys.argv[1:]
-    if "--page" in args:
-        index = args.index("--page")
-        if index + 1 < len(args):
-            page = args[index + 1]
-    app = Gtk.Application(application_id="dev.dynamite.settings")
-    app.connect("activate", lambda a: SettingsWindow(a, page).present())
+    page = "appearance"
+    if "--page" in args and args.index("--page") + 1 < len(args):
+        page = args[args.index("--page") + 1]
+    app = Adw.Application(application_id="dev.dynamite.settings")
+    app.connect("activate", lambda a: (a.get_active_window() or SettingsWindow(a, page)).present())
     return app.run(sys.argv[:1])
 
 

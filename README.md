@@ -43,12 +43,12 @@ Single Rust binary · Direct `wlr-layer-shell` · Zero GTK / Qt / QML in the isl
 | App Launcher | Power & Lock |
 | :---: | :---: |
 | ![App Launcher](assets/screenshots/launcher.png) | ![Power Menu](assets/screenshots/power.png) |
-| Settings — Overview | Settings — Keys & Dictation |
+| Settings — Appearance | Settings — Shortcuts |
 | :---: | :---: |
-| ![Dynamite Settings](assets/screenshots/home.png) | ![Dictation key settings](assets/screenshots/keys.png) |
-| Settings — Island | Settings — About |
+| ![Appearance settings](assets/screenshots/settings-appearance.png) | ![Shortcut settings](assets/screenshots/settings-shortcuts.png) |
+| Settings — Island | Settings — Motion and menus |
 | :---: | :---: |
-| ![Island settings](assets/screenshots/island.png) | ![About](assets/screenshots/about.png) |
+| ![Island settings](assets/screenshots/settings-island.png) | ![Motion settings](assets/screenshots/settings-motion.png) |
 | Lock screen | Display Scaler |
 | :---: | :---: |
 | ![Lock screen](assets/screenshots/lockscreen.png) | ![Display Scaler](assets/screenshots/scaler-click.png) |
@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/INDAR-Beurre/dynamite-island/main/i
 - **🎵 Music, 📅 Calendar, 📋 Clipboard, 🖼️ Wallpapers & 🎨 Themes** — Built-in panels with polished one-bounce morphs and a strict 2 px spacing grid.
 - **🎭 Six Styles** — `Classic` is the default. `Solid`, `Pixel`, `Paper`, `Manga` and `Orbit` draw every menu, the pill, notifications, the volume and brightness displays, voice dictation and the tray in a look of their own, in the wallpaper's colours. Switch with the *Style* button in Themes, in Dynamite Settings, or with `style:<name>` on the socket.
 - **🎙️ Hold-to-Speak Dictation** — [`tools/dictation/`](tools/dictation/README.md) records while a key is held, transcribes with **Gemini Transcribe 1**, and shows the waveform inside the default pill. Long speech is chunked for reliability.
-- **⚙️ Dynamite Settings** — a monochrome GTK 4 control panel with Overview, Island, Motion & interaction, Lock screen, Power & caffeine8, Dictation, Keyboard and About pages. Changes apply live, config writes are atomic, unknown keys are preserved, and lock previews close automatically after six seconds.
+- **⚙️ Dynamite Settings** — a libadwaita app for wallpaper, the six styles, the pill, motion, the lock screen, shortcuts, dictation and services. The previews are drawn by the island itself (`dynamite-rust render`), so they show your colours. Every change saves and applies by itself; writes are atomic and keep keys the app doesn't know.
 - **🖥️ Display Scaler** — a redesigned per-display scale menu with live preview and automatic 15-second revert, reachable from Control Center and the launcher.
 - **✨ Polished Motion & Spacing** — interruptible spring morphs with live speed and energy controls, menu-switch-aware dwell timers and solid-black island surfaces.
 - **🔒 Session Lock** — A native-resolution lock design with crisp Hyprlock clock/date text, adjustable dimming and clock size, and a real password/Howdy input field. `dynamite-rust lockscreen` and `lock` start the authenticated locker, the Power-menu Lock button uses the same path, and `dynamite-rust lock-preview` is the reversible visual test.
@@ -113,7 +113,7 @@ git clone https://github.com/INDAR-Beurre/dynamite-island.git
 cd dynamite-island
 ./build.sh
 ./deploy/install.sh          # optional: installs keybinds, layer rules & autostart
-./deploy/install-settings.sh # optional: monochrome Dynamite Settings GUI
+./deploy/install-settings.sh # optional: Dynamite Settings app (needs libadwaita 1.7+)
 ./scripts/install-scaler.sh # optional: Display Scaler menu + launcher entry
 ./target/release/dynamite-rust
 ```
