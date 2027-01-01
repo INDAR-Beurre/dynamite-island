@@ -5248,6 +5248,8 @@ struct Island {
     /// Content rect of the last committed frame (stage-logical).
     last_rect: Option<(i32, i32, i32, i32)>,
     configured_size: (u32, u32),
+    /// There was no screen to show the island on when it started.
+    waits_for_screen: bool,
     drawn_size: (u32, u32),
     /// Backdrop factor (0..1, iter30 a3b) the last draw used — the
     /// 1 s backdrop-watch timer redraws when the live factor moves.
@@ -7984,6 +7986,17 @@ impl OutputHandler for Island {
         _qh: &QueueHandle<Self>,
         output: WlOutput,
     ) {
+        if self.waits_for_screen {
+            // A closed surface cannot be used again, so start afresh.
+            use std::os::unix::process::CommandExt;
+            let mut args = std::env::args_os();
+            if let Some(me) = args.next() {
+                let e = std::process::Command::new(me).args(args).exec();
+                eprintln!("dynamite-rust: could not start again: {e}");
+            }
+            self.loop_signal.stop();
+            return;
+        }
         // r1c finding 8: the only place the real logical output size is
         // known. Recorded (not stored per-output) because the island is a
         // single-output layer; the last report wins, which is what a
@@ -8012,6 +8025,14 @@ impl OutputHandler for Island {
 
 impl LayerShellHandler for Island {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
+        // Started while every screen is off: the compositor has nowhere to
+        // put the island. Quitting would only make the supervisor back off,
+        // up to five minutes, so stay until a screen comes on.
+        if self.configured_size == (0, 0) && self.output_state.outputs().next().is_none() {
+            eprintln!("dynamite-rust: no screen is on, waiting for one");
+            self.waits_for_screen = true;
+            return;
+        }
         self.loop_signal.stop();
     }
     fn configure(
@@ -9801,6 +9822,7 @@ fn main() {
         redraw_wanted: false,
         last_rect: None,
         configured_size: (0, 0),
+        waits_for_screen: false,
         drawn_size: (0, 0),
         last_backdrop_factor: 1.0,
         last_tag_drawn: 1,
