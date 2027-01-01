@@ -646,11 +646,7 @@ impl LiquidController {
         let body_st = design::Style::new(11.5, [196, 200, 208]);
         let max_w = NOTIF_W - 66.0 - 44.0;
         let lines = wrap_lines(design::ui_regular(), &entry.body, max_w, body_st, 2);
-        let height = if lines.len() >= 2 {
-            NOTIF_H_2L
-        } else {
-            NOTIF_H_1L
-        };
+        let height = banner_height(&entry.body, lines.len());
 
         if let Mode::Notif {
             entry: cur,
@@ -708,11 +704,7 @@ impl LiquidController {
             let max_w = NOTIF_W - 66.0 - 44.0;
             let body_st = design::Style::new(11.5, [196, 200, 208]);
             let lines = wrap_lines(design::ui_regular(), &next.body, max_w, body_st, 2);
-            let height = if lines.len() >= 2 {
-                NOTIF_H_2L
-            } else {
-                NOTIF_H_1L
-            };
+            let height = banner_height(&next.body, lines.len());
             let rem = next.timeout_ms;
             self.enter_mode(
                 Mode::Notif {
@@ -942,6 +934,73 @@ impl LiquidController {
         }
     }
 
+    /// The capsule and what is in it as the chosen style draws them. None in
+    /// Classic.
+    #[allow(clippy::too_many_arguments)]
+    fn styled_tile(&self, now: Instant, w: f32, h: f32, s: f32, font: &fontdue::Font, time: &str, t: f32) -> Option<crate::styles::Tile> {
+        use crate::styles::{self, Small, Tone};
+        styles::current()?;
+        let age = |at: Instant| now.duration_since(at).as_secs_f32();
+        let mut show = smooth01((age(self.content_started) - 0.03) / 0.17);
+        // Until the capsule is wide enough, content would only be cut off.
+        let room = |need: f32| ((w - need) / 30.0).clamp(0.0, 1.0);
+        let view = match &self.mode {
+            Mode::Idle => {
+                let fit = ((self.pill_h + 10.0 - h) / 10.0).clamp(0.0, 1.0) * ((self.pill_w + 50.0 - w) / 50.0).clamp(0.0, 1.0);
+                show = smooth01(fit);
+                Small::Pill { time, battery: None }
+            }
+            Mode::MediaPill => {
+                show = 1.0;
+                Small::Playing { time, cover: self.media_artwork.as_deref(), t }
+            }
+            Mode::MediaToast { title, artist, artwork, .. } => {
+                show *= room(180.0);
+                Small::Song { title, artist, cover: artwork.as_deref(), t }
+            }
+            Mode::Hud { kind, displayed, .. } => {
+                show *= room(130.0);
+                match kind {
+                    HudEvent::Brightness { pct } => Small::Level {
+                        ch: if *pct < 33.0 { '\u{E1AD}' } else if *pct > 72.0 { '\u{E1AC}' } else { '\u{E3AB}' },
+                        level: *displayed, text: format!("{}%", pct.round() as i32), tone: Tone::Light,
+                    },
+                    HudEvent::Volume { pct, muted } => Small::Level {
+                        ch: if *muted || *pct <= 0.1 { '\u{E04F}' } else if *pct < 35.0 { '\u{E04E}' } else if *pct < 68.0 { '\u{E04D}' } else { '\u{E050}' },
+                        level: *displayed,
+                        text: if *muted { "Mute".into() } else { format!("{}%", pct.round() as i32) },
+                        tone: if *muted { Tone::Muted } else if *pct > 100.0 { Tone::Over } else { Tone::Sound },
+                    },
+                    _ => Small::ScreenOff,
+                }
+            }
+            Mode::Power { plugged, pct, watts, started, .. } => {
+                show *= room(150.0);
+                Small::Power {
+                    plugged: *plugged,
+                    pct: *pct,
+                    title: if !*plugged { "On battery" } else if *pct >= 100 { "Full" } else { "Charging" },
+                    sub: match watts {
+                        Some(n) if *plugged && *n > 0 => format!("Plugged in, {n} W"),
+                        _ if *plugged => "Plugged in".into(),
+                        _ => "Unplugged".into(),
+                    },
+                    fill: Easing::spring_at(0.66, 19.0, 0.50, (age(*started) / 0.50).clamp(0.0, 1.0)).clamp(0.0, 1.0),
+                }
+            }
+            Mode::Notif { entry, remaining_ms, hover_close, .. } => {
+                show *= room(200.0);
+                Small::Notice {
+                    entry,
+                    more: notifications::queued_banner_count(),
+                    left: *remaining_ms as f32 / entry.timeout_ms.max(1) as f32,
+                    close: *hover_close,
+                }
+            }
+        };
+        styles::tile(&view, w, h, s, font, show)
+    }
+
     // -----------------------------------------------------------------------
     // 2x Native SDF Rendering — pure solid black #000000 + crisp 1px rim
     // -----------------------------------------------------------------------
@@ -998,6 +1057,12 @@ impl LiquidController {
 
         let ox_log = (self.stage_w - fw) * 0.5 + dx_log;
         let oy_log = self.stage_top;
+
+        if let Some(tile) = self.styled_tile(now, fw, fh, s, font, clock_text, t_s) {
+            let (x, y) = ((ox_log * s).round() as i32, (oy_log * s).round() as i32);
+            tile.place(canvas, bw, bh, x, y, s, 0, 1.0);
+            return;
+        }
 
         // Subtle rim tint ONLY for charging/critical status cues; interior stays
         // 100% pure solid black (#000000) with zero textures or decorative finishes.
@@ -1889,6 +1954,12 @@ impl LiquidController {
 // ---------------------------------------------------------------------------
 // Local helpers
 // ---------------------------------------------------------------------------
+
+/// A style breaks the text its own way.
+fn banner_height(body: &str, lines: usize) -> f32 {
+    let two = crate::styles::two_lines(body, NOTIF_W - 63.0 - 44.0, design::ui_regular()).unwrap_or(lines >= 2);
+    if two { NOTIF_H_2L } else { NOTIF_H_1L }
+}
 
 fn smooth01(t: f32) -> f32 {
     let u = t.clamp(0.0, 1.0);

@@ -81,7 +81,12 @@ KEYS = {
 }
 KEY_ORDER = list(KEYS)
 # String keys the island understands (empty value = "use the island's own default").
-STR_DEFAULTS = {"hover_state": "controlcenter", "theme": "", "wallpaper": ""}
+STR_DEFAULTS = {"hover_state": "controlcenter", "theme": "", "wallpaper": "", "style": ""}
+# Ids of `src/styles/`; the island treats a missing or unknown one as Classic.
+STYLES = [
+    ("", "Classic"), ("solid", "Solid"), ("pixel", "Pixel"),
+    ("paper", "Paper"), ("manga", "Manga"), ("orbit", "Orbit"),
+]
 HOVER_STATES = [
     ("controlcenter", "Control center"), ("launcher", "Launcher"),
     ("music", "Music"), ("calendar", "Calendar"),
@@ -1194,6 +1199,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
     def _island_theme_card(self):
         card = self._card("Look — theme and wallpaper")
+        card.append(self._combo_control("Menu style", STYLES, "style"))
         card.append(self._combo_control("Island theme", self._theme_options(),
                                         "theme"))
         wallpaper = Gtk.Button(label="Browse wallpapers on the island")

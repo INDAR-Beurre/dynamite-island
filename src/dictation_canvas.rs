@@ -1387,6 +1387,19 @@ impl Wave {
         }
     }
 
+    /// The voice as 21 levels 0..1, highest in the middle and never quite still.
+    pub fn bars(&self, t: f32) -> [f32; 21] {
+        std::array::from_fn(|i| {
+            let off = i as f32 - 10.0;
+            let d = (off / 10.0).abs();
+            let v = self.levels[(i as f32 * 1.3).round() as usize].clamp(0.0, 1.0).powf(0.72);
+            let env = 0.42 + 0.58 * (-d * d * 2.1).exp();
+            let idle = 0.09 + 0.06 * (t * 4.4 - off * 0.54).sin();
+            let enter = ((t - d * 0.07) / 0.16).clamp(0.0, 1.0);
+            (idle.max(0.09 + 0.91 * v) * env * enter).clamp(0.0, 1.0)
+        })
+    }
+
     /// Advance smoothing smoothly at arbitrary 60fps dt (seconds).
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.05);

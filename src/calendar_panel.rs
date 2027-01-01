@@ -199,6 +199,7 @@
 //!   up within a minute without any extra wiring.
 
 use crate::design as ui;
+use crate::motion;
 
 pub const PANEL_W: u32 = 342;
 pub const PANEL_H: u32 = 262; // iter89: was 280 — whole column shifted -18, panel shrinks to match (last content ~252, dead ~9)
@@ -231,7 +232,7 @@ const ROW_Y: [f32; 6] = [83.0, 114.0, 145.0, 176.0, 207.0, 238.0]; // pitch ~33
 const TODAY_R: f32 = 12.0; // Ø24
 
 const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-const MONTH_NAMES: [&str; 12] = [
+pub(crate) const MONTH_NAMES: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -253,7 +254,7 @@ const MONTH_NAMES: [&str; 12] = [
 // ---------------------------------------------------------------------------
 
 /// (year, month 1-12, day-of-month) in local time, right now.
-fn local_today() -> (i32, u32, u32) {
+pub(crate) fn local_today() -> (i32, u32, u32) {
     unsafe {
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -313,20 +314,23 @@ pub fn chevron_hit(px: f32, py: f32) -> Option<i32> {
     None
 }
 
+/// 0 = Monday.
+pub(crate) fn weekday(year: i32, month: u32, day: u32) -> usize { (weekday_sunday0(year, month, day) as usize + 6) % 7 }
+
 fn weekday_sunday0(year: i32, month: u32, day: u32) -> u32 {
     (days_from_civil(year, month, day) + 4).rem_euclid(7) as u32
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct CalCell {
-    day: u32,
-    in_month: bool,
+pub(crate) struct CalCell {
+    pub(crate) day: u32,
+    pub(crate) in_month: bool,
 }
 
 /// Monday-first 42-cell grid for (`year`, `month`) + the (col, row) of
 /// `today_day` inside it. Overflow cells carry the adjacent months' days
 /// with `in_month = false`.
-fn month_grid(year: i32, month: u32, today_day: u32) -> ([[CalCell; 7]; 6], (usize, usize)) {
+pub(crate) fn month_grid(year: i32, month: u32, today_day: u32) -> ([[CalCell; 7]; 6], (usize, usize)) {
     // Monday-first offset of the 1st: Sunday=0 -> 6, Monday=1 -> 0, ...
     let first_wday = weekday_sunday0(year, month, 1);
     let offset = ((first_wday + 6) % 7) as usize;
@@ -552,7 +556,9 @@ pub fn draw_calendar_panel_with_offset(
 
     // (b) Soft borderless circular `<` / `>` navigation buttons with crisp thin chevrons.
     for (cx, dir) in [(CHEV_LEFT_CX, -1.0f32), (CHEV_RIGHT_CX, 1.0f32)] {
-        ui::disc_alpha(canvas, w, h, cx * s, CHEV_BTN_CY * s, CHEV_BTN_R * s, ui::palette().foreground, 0.05);
+        let hover = motion::hover(motion::HOVER_CALENDAR + (dir > 0.0) as u32,
+            [cx - CHEV_BTN_R - 3.0, CHEV_BTN_CY - CHEV_BTN_R - 3.0, 2.0 * CHEV_BTN_R + 6.0, 2.0 * CHEV_BTN_R + 6.0]);
+        ui::disc_alpha(canvas, w, h, cx * s, CHEV_BTN_CY * s, CHEV_BTN_R * s, ui::palette().foreground, 0.05 + 0.10 * hover);
         let c = (cx * s, CHEV_BTN_CY * s);
         let dx = 2.6 * s * dir;
         let dy = 4.2 * s;

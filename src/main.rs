@@ -133,6 +133,8 @@ mod library; // iter36 a6b: wallpaper + theme library (themes.json, apply paths)
 mod lock_timer;
 mod lockscreen;
 mod morph;
+mod motion;
+mod styles;
 mod music_panel;
 mod power_panel;
 mod selection; // iter39 a10: shared list-selection math (Launcher + Clipboard)
@@ -216,6 +218,9 @@ impl IslandState {
         }
     }
     fn size(self) -> (u32, u32) {
+        if let Some(size) = styles::size(self) {
+            return size;
+        }
         match self {
             Self::Collapsed => (cfg().collapsed_width, cfg().bar_height),
             Self::Dictation => (
@@ -237,6 +242,9 @@ impl IslandState {
         }
     }
     fn radius(self) -> f32 {
+        if let Some(r) = styles::radius(self) {
+            return r;
+        }
         match self {
             Self::Collapsed => 14.0,
             Self::Dictation => ((cfg().bar_height + 5).max(30) as f32) * 0.5,
@@ -298,6 +306,8 @@ struct IslandConfig {
     theme: String,
     accent_override: String,
     prev_theme: String,
+    /// One of `styles`, empty = Classic.
+    style: String,
 }
 
 impl IslandConfig {
@@ -322,6 +332,7 @@ impl IslandConfig {
         theme: String::new(),
         accent_override: String::new(),
         prev_theme: String::new(),
+        style: String::new(),
     };
 }
 
@@ -420,6 +431,7 @@ fn parse_config(text: &str) -> IslandConfig {
             "theme" => c.theme = v.to_string(),
             "accent_override" => c.accent_override = v.to_string(),
             "prev_theme" => c.prev_theme = v.to_string(),
+            "style" => c.style = v.to_string(),
             _ => {} // unknown key: the settings app owns it; ignore.
         }
     }
@@ -433,6 +445,7 @@ fn load_config() {
         Ok(text) => parse_config(&text),
         Err(_) => IslandConfig::DEFAULT,
     };
+    styles::select(&parsed.style);
     *CONFIG.write().unwrap() = parsed.clone();
     eprintln!(
         "dynamite-rust: config collapsed_width={} expanded_height={} gap_top={} bar_height={} inner_padding={} anim_ms={} hover_open={} scroll_cycle={} clock_24h={} dwell={} motion={} lock={}/{}/{}/{} hover_state={}",
@@ -2150,6 +2163,33 @@ fn classify_cc_press(px: f32, py: f32, bt_submenu: bool, sound_submenu: bool) ->
     PressAction::NoOp
 }
 
+/// What an area of a style's menu does, at panel-local (`x`, `y`).
+fn style_press(hit: styles::Hit, x: f32, y: f32) -> PressAction {
+    use styles::Hit;
+    use themes_panel::ThemeControl;
+    match hit {
+        Hit::Toggle(2) => PressAction::CcBtOpen,
+        Hit::Toggle(i) => PressAction::CcToggle(i),
+        Hit::Slide(s) => PressAction::CcSlider(s.which, s.track.level(x, y)),
+        Hit::DisplaySettings => PressAction::CcDisplayScaler,
+        Hit::SoundOutputs => PressAction::CcSoundOpen,
+        Hit::Notifications => PressAction::CcNotifications,
+        Hit::Profile(i) => PressAction::CcPower(i),
+        Hit::Launch(i) => PressAction::LaunchRow(i),
+        Hit::Clip(i) => PressAction::ClipRow(i),
+        Hit::Month(d) => PressAction::CalMonth(d),
+        Hit::Transport(i) => PressAction::MusicTransport(i),
+        Hit::Wallpaper(i) => PressAction::WallApply(i),
+        Hit::BrowseWalls(d) => PressAction::WallWindow(d),
+        Hit::Theme(i) => PressAction::ThemeApply(i),
+        Hit::ThemeAuto => PressAction::ThemeControl(ThemeControl::Auto),
+        Hit::ThemeAccent => PressAction::ThemeControl(ThemeControl::Accent),
+        Hit::ThemeUndo => PressAction::ThemeControl(ThemeControl::Undo),
+        Hit::NextStyle => PressAction::ThemeControl(ThemeControl::Style),
+        Hit::Session(i) => PressAction::PowerButton(i),
+    }
+}
+
 fn classify_press(
     pos: (f64, f64),
     state: IslandState,
@@ -2224,6 +2264,11 @@ fn classify_press(
             // 3) Transparent stage margin (or a bridge strip): no-op.
             if !point_in_panel_stage(pos, state) {
                 return PressAction::NoOp;
+            }
+            if styles::active(state).is_some() {
+                let (ox, oy) = panel_origin(state);
+                let (x, y) = (pos.0 as f32 - ox, pos.1 as f32 - oy);
+                return styles::hit(state, x, y).map_or(PressAction::NoOp, |hit| style_press(hit, x, y));
             }
             // 4) Launcher rows launch on click (panel-local coords).
             if state == IslandState::Launcher {
@@ -2875,6 +2920,9 @@ fn draw_panel_into(
     // on the header's own anchor), so painting both would ghost.
     no_clock: bool,
 ) {
+    if styles::draw(canvas, w, h, state, font, icon_font, cal_offset, wall_selected, theme_selected) {
+        return;
+    }
     // r1d §22: `canvas` may be a DEVICE-sized canvas (`w` = logical * S)
     // for the settled 2x panel redraw; everything below keeps working in
     // logical units and only the capsule SDF is evaluated per device px.
@@ -3240,6 +3288,19 @@ fn draw_top_row_2x(
     let (w2, h2) = (pw * RENDER_SCALE, ph * RENDER_SCALE);
     let (pox, poy) = panel_origin(state);
     let (x0, y0) = ((pox * s).round() as i32, (poy * s).round() as i32);
+    if let Some(hover) = hover.filter(|_| styles::current().is_some()) {
+        let pct = PILL_BATTERY.load(std::sync::atomic::Ordering::Relaxed);
+        let battery = (pct <= 100).then_some((pct as u8, hover * hover * (3.0 - 2.0 * hover)));
+        let time = hhmm();
+        if let Some(t) = styles::tile(&styles::Small::Pill { time: &time, battery }, wf, hf, s, font, 1.0) {
+            t.place(canvas, bw, bh, x0, y0, s, 0, 1.0);
+        }
+        let pop = crate::ws_pop();
+        if pop > 0.004 && tray_item_count() > 0 {
+            crate::tray::draw_tray_cluster_2x(canvas, bw, bh, font, s, pop, tray_hover_idx());
+        }
+        return;
+    }
     let radius = state.radius();
     let pop = crate::ws_pop();
     let dictating = hover.is_none();
@@ -3406,6 +3467,20 @@ fn draw_dictation_2x(
     let s = RENDER_SCALE as f32;
     let cx_log = STAGE_W as f32 * 0.5 + dx;
     let oy_log = STAGE_PAD_TOP;
+    if styles::current().is_some() {
+        let bars = DICTATION_WAVE.lock().unwrap().bars(session_elapsed);
+        let voice = styles::Small::Voice { bars, status, before: prev_status, since: status_elapsed };
+        let time = hhmm();
+        let clock = styles::Small::Pill { time: &time, battery: None };
+        if let Some(mut t) = styles::tile(&voice, fw, fh, s, font, content_opacity) {
+            if let Some(c) = (clock_opacity > 0.004).then(|| styles::tile(&clock, fw, fh, s, font, 1.0)).flatten() {
+                t.over(&c, clock_opacity);
+            }
+            let (x, y) = (((cx_log - fw * 0.5) * s).round() as i32, (oy_log * s).round() as i32);
+            t.place(canvas, bw, bh, x, y, s, 0, 1.0);
+        }
+        return;
+    }
     {
         let wave = DICTATION_WAVE.lock().unwrap();
         dictation_canvas::render_dictation_2x(
@@ -3465,6 +3540,7 @@ fn draw_text_centred_in(
         return;
     }
     let (wf, hf) = (w as f32, h as f32);
+    let ink = styles::ink_on_pill();
     // §13: tracking between glyphs only — same rule as
     // lock_timer::draw_text_centred.
     let tracking = lock_timer::TRACKING_PER_PX * px;
@@ -3497,6 +3573,11 @@ fn draw_text_centred_in(
                 }
                 let c = c * opacity;
                 let i = (((px_y as u32) * bw + px_x as u32) * 4) as usize;
+                if let Some(ink) = ink {
+                    for k in 0..3 { canvas[i + k] = (ink[2 - k] as f32 * c + canvas[i + k] as f32 * (1.0 - c)) as u8; }
+                    canvas[i + 3] = 255;
+                    continue;
+                }
                 // §11: CLOCK_INK (236, 240, 248) per channel (BGRA).
                 let vr = (c * lock_timer::CLOCK_INK[0] as f32) as u8;
                 let vg = (c * lock_timer::CLOCK_INK[1] as f32) as u8;
@@ -4222,20 +4303,18 @@ fn draw_nav_disc_faded(
     dir: f32,
     opacity: f32,
 ) {
-    draw_nav_disc_scaled(canvas, w, h, cx, cy, dir, opacity, 1.0);
+    draw_nav_disc_scaled(canvas, w, h, cx, cy, dir, opacity, 1.0, CLASSIC_DISCS);
 }
 
-fn draw_nav_disc_scaled(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, dir: f32, opacity: f32, scale: f32) {
+/// Fill, rim and chevron.
+const CLASSIC_DISCS: [[u8; 3]; 3] = [[0; 3], [34; 3], [232, 234, 237]];
+
+#[allow(clippy::too_many_arguments)]
+fn draw_nav_disc_scaled(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, dir: f32, opacity: f32, scale: f32, discs: [[u8; 3]; 3]) {
     let radius = NAV_DISC_R * scale;
     if opacity <= 0.0 {
         return;
     }
-    let half_w = 4.0 * scale; // chevron tip-to-arm horizontal run
-    let half_h = 6.0 * scale; // chevron half height
-    let stroke = 2.4 * scale;
-    let tip = (cx + dir * half_w, cy);
-    let top = (cx - dir * half_w, cy - half_h);
-    let bot = (cx - dir * half_w, cy + half_h);
     // Drop shadow (iter26), drawn first so the disc covers the overlap;
     // the (1 - dst alpha) gate keeps it off opaque panel content when
     // a morphing panel reaches under a disc.
@@ -4256,6 +4335,7 @@ fn draw_nav_disc_scaled(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, dir
             }
         }
     }
+    let [bg, rim, ink] = discs;
     let x0 = ((cx - radius - 1.0).floor() as i32).max(0);
     let x1 = ((cx + radius + 1.0).ceil() as i32).min(w as i32);
     let y0 = ((cy - radius - 1.0).floor() as i32).max(0);
@@ -4269,20 +4349,41 @@ fn draw_nav_disc_scaled(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, dir
             if a_disc > 0.0 {
                 let inv = 1.0 - a_disc;
                 let ring = (1.0 - ((d_disc - (radius - 0.7 * scale)).abs() / (0.8 * scale))).clamp(0.0, 1.0);
-                let v = 34.0 * ring;
-                canvas[i] = (v * a_disc + canvas[i] as f32 * inv) as u8;
-                canvas[i + 1] = (v * a_disc + canvas[i + 1] as f32 * inv) as u8;
-                canvas[i + 2] = (v * a_disc + canvas[i + 2] as f32 * inv) as u8;
+                for c in 0..3 {
+                    let v = bg[2 - c] as f32 * (1.0 - ring) + rim[2 - c] as f32 * ring;
+                    canvas[i + c] = (v * a_disc + canvas[i + c] as f32 * inv) as u8;
+                }
                 canvas[i + 3] = (255.0 * a_disc + canvas[i + 3] as f32 * inv) as u8;
             }
+        }
+    }
+    draw_nav_chevron(canvas, w, h, cx, cy, dir, opacity, scale, ink);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_nav_chevron(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, dir: f32, opacity: f32, scale: f32, ink: [u8; 3]) {
+    if opacity <= 0.0 {
+        return;
+    }
+    let half_w = 4.0 * scale; // chevron tip-to-arm horizontal run
+    let half_h = 6.0 * scale; // chevron half height
+    let stroke = 2.4 * scale;
+    let tip = (cx + dir * half_w, cy);
+    let top = (cx - dir * half_w, cy - half_h);
+    let bot = (cx - dir * half_w, cy + half_h);
+    let m = half_h + stroke + 1.0;
+    for y in ((cy - m) as i32).max(0)..((cy + m).ceil() as i32).min(h as i32) {
+        for x in ((cx - m) as i32).max(0)..((cx + m).ceil() as i32).min(w as i32) {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let i = (((y as u32 * w) + x as u32) * 4) as usize;
             let d_line = seg_dist(px, py, tip.0, tip.1, top.0, top.1)
                 .min(seg_dist(px, py, tip.0, tip.1, bot.0, bot.1));
             let a_line = (stroke / 2.0 + 0.5 - d_line).clamp(0.0, 1.0) * opacity;
             if a_line > 0.0 {
                 let inv = 1.0 - a_line;
-                canvas[i] = (237.0 * a_line + canvas[i] as f32 * inv) as u8; // B 0xED
-                canvas[i + 1] = (234.0 * a_line + canvas[i + 1] as f32 * inv) as u8; // G 0xEA
-                canvas[i + 2] = (232.0 * a_line + canvas[i + 2] as f32 * inv) as u8; // R 0xE8
+                canvas[i] = (ink[2] as f32 * a_line + canvas[i] as f32 * inv) as u8; // B 0xED
+                canvas[i + 1] = (ink[1] as f32 * a_line + canvas[i + 1] as f32 * inv) as u8; // G 0xEA
+                canvas[i + 2] = (ink[0] as f32 * a_line + canvas[i + 2] as f32 * inv) as u8; // R 0xE8
                 canvas[i + 3] = (255.0 * a_line + canvas[i + 3] as f32 * inv) as u8;
             }
         }
@@ -4598,9 +4699,12 @@ fn draw_morph_frame(
     // CRITICAL HOT-PATH FIX: hoist palette() ONCE per frame instead of
     // acquiring RwLock + cloning ThemePalette.name (String malloc/free) per pixel!
     let mp = design::palette();
-    let mp_obsidian = mp.is_obsidian;
-    let mp_bg = mp.background;
-    let mp_alpha = mp.panel_alpha;
+    let mut mp_obsidian = mp.is_obsidian;
+    let mut mp_bg = mp.background;
+    let mut mp_alpha = mp.panel_alpha;
+    if styles::dressed(to_state).is_some() {
+        (mp_obsidian, mp_bg, mp_alpha) = (false, styles::background(to_state), 1.0);
+    }
     let solid_bgra: [u8; 4] = if mp_obsidian {
         [0, 0, 0, 255]
     } else {
@@ -4875,8 +4979,8 @@ fn draw_morph_frame(
         let off = NAV_DISC_GAP + NAV_DISC_R;
         let dcy = oy + fh / 2.0;
         let pop = frame.disc_scale();
-        draw_nav_disc_scaled(canvas, w, h, ox - off, dcy, -1.0, sh_op, pop);
-        draw_nav_disc_scaled(canvas, w, h, ox + fw + off, dcy, 1.0, sh_op, pop);
+        draw_nav_disc_scaled(canvas, w, h, ox - off, dcy, -1.0, sh_op, pop, CLASSIC_DISCS);
+        draw_nav_disc_scaled(canvas, w, h, ox + fw + off, dcy, 1.0, sh_op, pop, CLASSIC_DISCS);
     }
     // r1d §0: only TrayMenu keeps a visible pill (hang-below origin),
     // so the pill-over redraw is TrayMenu-morph-only now — the cycled
@@ -5081,6 +5185,7 @@ struct Island {
     // that clock is suppressed while it migrates), so a morph draws
     // them once and composites them on every frame.
     menu_image: menu_render::MenuImage,
+    control_token: Option<calloop::RegistrationToken>,
     morph_drawn: Option<(IslandState, IslandState)>,
     morph_token: Option<calloop::RegistrationToken>,
     // Morph endpoints (v0.7, S-1): the geometries the running morph
@@ -5219,6 +5324,8 @@ struct Island {
     /// cleared on left-button Release. Levels apply only on >= 0.02
     /// change so a drag does not spawn a process per motion event.
     cc_drag: Option<(u8, f32)>,
+    /// Wallpaper colours the resting pill was last checked against.
+    pill_colours: ([u8; 3], [u8; 3], [u8; 3]),
     /// iter36 a6b: calendar month offset from the current month
     /// (CalMonth chevrons; wraps Dec<->Jan in the panel).
     cal_offset: i32,
@@ -5572,9 +5679,10 @@ impl Island {
         if dir == 0 { return; }
         // A continuing flick through the launcher keeps cycling. A new
         // gesture on the settled app list still scrolls its rows.
-        if self.state == IslandState::Launcher && self.morph.is_none()
+        if self.state == IslandState::Launcher && !self.shell_moving()
             && launcher_panel::live_move_selection(dir.signum())
         {
+            self.finish_content_tail();
             self.draw_if_ready();
             return;
         }
@@ -5682,40 +5790,73 @@ impl Island {
     /// event-driven only — no polling was added).
     /// Iter39 a10: Up/Down move the selection (clamped, window
     /// follows — see selection.rs); Enter launches the selected row.
+    /// Take on another look, remember it, and let the open menu change shape.
+    fn change_style(&mut self, id: &str) {
+        let id = id.to_string();
+        if let Err(e) = library::save_config_keys(&[("style", id.as_str())]) {
+            eprintln!("dynamite-rust: could not save the style: {e}");
+        }
+        CONFIG.write().unwrap().style = id.clone();
+        if styles::select(&id) {
+            // What is held down belongs to the look that just went away.
+            self.cc_drag = None;
+            motion::press(false);
+            self.menu_image.forget();
+            self.settle_size();
+        }
+    }
+
+    /// Turn a page of the open menu, which may also change its size.
+    fn turn_or_resize(&mut self, dir: i32, rows: (f32, f32)) {
+        if styles::current().is_some() && MENU_CYCLE.contains(&self.state) {
+            self.menu_image.forget();
+            self.settle_size();
+        } else {
+            self.turn_page(dir, rows);
+        }
+    }
+
     /// Smoothly spring-morph the Launcher panel height whenever a query edit
     /// changes the visible result count (e.g. typing 'w' shrinks cleanly to 3 rows).
     fn sync_launcher_height(&mut self) {
-        let new_h = launcher_panel::live_panel_height() as f32;
-        let now = std::time::Instant::now();
-        let (cur_w, cur_h, cur_r) = match &self.morph {
-            Some(m) => {
-                let f = m.frame_at(now);
-                (f.width, f.height, f.radius)
-            }
-            None => (
-                launcher_panel::PANEL_W as f32,
-                self.morph_to_geom.height.max(launcher_panel::height_for_count(0) as f32),
-                launcher_panel::PANEL_RADIUS,
-            ),
-        };
-        if (new_h - cur_h).abs() < 0.5 && self.morph.is_none() {
+        self.settle_size();
+    }
+
+    /// Spring the open menu from its present size to the one it now needs.
+    fn settle_size(&mut self) {
+        if !MENU_CYCLE.contains(&self.state) {
             self.draw_if_ready();
             return;
         }
-        let from = morph::Geometry::new(cur_w, cur_h, cur_r);
-        let target = morph::Geometry::new(
-            launcher_panel::PANEL_W as f32,
-            new_h,
-            launcher_panel::PANEL_RADIUS,
-        );
-        self.morph_from_state = IslandState::Launcher;
+        let now = std::time::Instant::now();
+        let (w, h) = self.state.size();
+        let target = morph::Geometry::new(w as f32, h as f32, self.state.radius());
+        let from = match &self.morph {
+            Some(m) => {
+                let f = m.frame_at(now);
+                morph::Geometry::new(f.width, f.height, f.radius)
+            }
+            None => self.morph_to_geom,
+        };
+        let same = |a: f32, b: f32| (a - b).abs() < 0.5;
+        if cfg().anim_ms == 0 {
+            self.morph = None;
+            self.morph_to_geom = target;
+            self.draw_if_ready();
+            return;
+        }
+        if self.morph.is_none() && same(from.width, target.width) && same(from.height, target.height) {
+            self.draw_if_ready();
+            return;
+        }
+        self.morph_from_state = self.state;
         self.morph_from_geom = from;
         self.morph_to_geom = target;
         self.morph_drawn = None; // always redraw live filtered rows inside capsule
         self.morph = Some(morph::Morph::new_at(
             from,
             target,
-            Duration::from_millis(240),
+            Duration::from_millis((240 * cfg().anim_ms / 160).clamp(48, 1200)),
             morph::Easing::Spring { zeta: 0.64, omega: 34.0 },
             now,
         ));
@@ -6458,22 +6599,30 @@ impl Island {
         // exactly like the fresh path below; the frame itself still
         // comes from the running morph (no jump).
         let now = std::time::Instant::now();
-        let cycling = MENU_CYCLE.contains(&self.morph_from_state) && MENU_CYCLE.contains(&new_state);
+        let cycling = menu_render::is_panel(self.morph_from_state) && menu_render::is_panel(new_state);
         let motion = cfg();
         // anim_ms is the user's speed control; 160 ms is the calibrated
         // default. motion_energy adjusts spring damping without changing
         // geometry or introducing a fixed per-frame allocation.
         let time_scale = (motion.anim_ms as f32 / 160.0).clamp(0.2, 5.0);
         let energy = motion.motion_energy as f32;
-        let zeta = |base: f32| (base + (50.0 - energy) * 0.0012).clamp(0.42, 1.08);
+        let calm = styles::moves().damping;
+        let zeta = |base: f32| (base + calm + (50.0 - energy) * 0.0012).clamp(0.42, 1.08);
+        let opening = self.morph_from_state == IslandState::Collapsed && menu_render::is_panel(new_state);
+        let open_tail = |shell_ms: f32| if opening {
+            menu_render::content_tail(shell_ms, time_scale, true)
+        } else {
+            Duration::ZERO
+        };
         self.morph = Some(match &self.morph {
             _ if cycling => {
                 // Retarget from the sampled capsule. Interrupted menu
                 // switches stay quick and remain interruptible at any point.
-                let base_ms = if self.morph.is_some() { 125.0 } else { 165.0 };
+                let base_ms = if self.shell_moving() { 125.0 } else { 165.0 };
                 let ms = (base_ms * time_scale).clamp(45.0, 650.0);
                 morph::Morph::new_at(from_geom, to_geom, Duration::from_millis(ms.round() as u64),
                     morph::Easing::Spring { zeta: zeta(0.62), omega: 7_700.0 / ms }, now)
+                    .with_tail(menu_render::content_tail(ms, time_scale, false))
             }
             Some(m) => {
                 let frame = m.frame_at(now);
@@ -6487,6 +6636,7 @@ impl Island {
                 let dur_ms = (if shrinking { 215.0 } else { 280.0 } * time_scale).clamp(55.0, 900.0);
                 morph::Morph::new_at(from_current, to_geom,
                     Duration::from_millis(dur_ms.round() as u64), easing, now)
+                    .with_tail(open_tail(dur_ms))
             }
             None => {
                 // Vary settling time with the change in panel area.
@@ -6504,6 +6654,7 @@ impl Island {
                     .clamp(55.0, 950.0);
                 morph::Morph::new(from_geom, to_geom,
                     Duration::from_millis(ms.round() as u64), easing)
+                    .with_tail(open_tail(ms))
             }
         });
         // Keep the running frame clock when another flick arrives. Drawing
@@ -6544,6 +6695,73 @@ impl Island {
                 self.apply_state_instant(new_state);
                 self.draw_if_ready();
             }
+        }
+    }
+
+    /// True while the capsule itself is changing shape. The content tail
+    /// after it is decoration: input treats the island as settled.
+    fn shell_moving(&self) -> bool {
+        self.morph.as_ref().is_some_and(|m| m.raw_progress(std::time::Instant::now()) < 1.0)
+    }
+
+    /// Input that changes a panel must show at once, so content still
+    /// arriving on a landed shell jumps to its place.
+    fn finish_content_tail(&mut self) {
+        if self.morph.is_some() && !self.shell_moving() && MENU_CYCLE.contains(&self.state) {
+            self.morph = None;
+        }
+    }
+
+    /// Show new content in the open menu as a turned page: the shell stays,
+    /// the elements between `rows` (panel fractions) come in from `dir`.
+    fn turn_page(&mut self, dir: i32, rows: (f32, f32)) {
+        if !MENU_CYCLE.contains(&self.state) || cfg().anim_ms == 0 || self.shell_moving() {
+            self.draw_if_ready();
+            return;
+        }
+        let now = std::time::Instant::now();
+        let (w, h) = self.state.size();
+        let still = morph::Geometry::new(w as f32, h as f32, self.state.radius());
+        let time_scale = (cfg().anim_ms as f32 / 160.0).clamp(0.2, 5.0);
+        self.morph_from_state = self.state;
+        self.morph_from_geom = still;
+        self.morph_to_geom = still;
+        self.morph = Some(
+            morph::Morph::new_at(still, still, Duration::ZERO, morph::Easing::Linear, now)
+                .with_tail(menu_render::content_tail(0.0, time_scale, false)),
+        );
+        self.menu_image.turn_page(now, dir, rows);
+        self.draw_if_ready();
+        self.kick_control_anim();
+    }
+
+    /// Redraw the open panel until its control springs come to rest.
+    fn kick_control_anim(&mut self) {
+        if self.control_token.is_some() {
+            return;
+        }
+        match self.loop_handle.clone().insert_source(
+            Timer::from_duration(Duration::from_millis(16)),
+            |_, _, state: &mut Island| {
+                if !MENU_CYCLE.contains(&state.state) {
+                    state.control_token = None;
+                    return TimeoutAction::Drop;
+                }
+                // A running morph normally has its own clock.
+                if state.morph.is_none() || state.morph_token.is_none() {
+                    state.draw_if_ready();
+                }
+                let next = if state.morph.is_some() { Some(16) } else { motion::next_frame_ms() };
+                if let Some(ms) = next {
+                    TimeoutAction::ToDuration(Duration::from_millis(ms))
+                } else {
+                    state.control_token = None;
+                    TimeoutAction::Drop
+                }
+            },
+        ) {
+            Ok(tok) => self.control_token = Some(tok),
+            Err(e) => eprintln!("dynamite-rust: control timer failed: {e:?}"),
         }
     }
 
@@ -6933,7 +7151,8 @@ impl Island {
         // discarded by the probe thread.
         // Choose the buffer scale and paint from the same sample. A spring
         // ending between two samples could otherwise leave a 1x final image.
-        let morph_frame = self.morph.as_ref().map(|m| m.frame_at(std::time::Instant::now()));
+        let frame_now = std::time::Instant::now();
+        let morph_frame = self.morph.as_ref().map(|m| m.frame_at(frame_now));
         let frame_running = morph_frame.is_some_and(|f| !f.done);
         let morphing = frame_running;
         wallpaper_blur::set_morphing(morphing);
@@ -6997,8 +7216,16 @@ impl Island {
                 || (self.morph_from_state == IslandState::Dictation
                     && self.state == IslandState::Collapsed));
         // iter108: the shm buffer is RENDER_SCALE x the logical size.
-        let native_menu = (MENU_CYCLE.contains(&self.state)
-            && (!morphing || MENU_CYCLE.contains(&self.morph_from_state)))
+        // A menu leaving for the pill keeps its own image to the end.
+        let native_close = morphing
+            && self.state == IslandState::Collapsed
+            && menu_render::is_panel(self.morph_from_state)
+            && self.menu_image.is_populated();
+        let native_menu = (menu_render::is_panel(self.state)
+            && (!morphing
+                || self.morph_from_state == IslandState::Collapsed
+                || menu_render::is_panel(self.morph_from_state)))
+            || native_close
             || (!morphing && self.state == IslandState::Notifications);
         let render_scale = if native_menu || (!morphing
             && matches!(
@@ -7230,7 +7457,17 @@ impl Island {
         // fresh memfds are already zero, so a stage-sized memset every
         // 16 ms was pure waste.
         let mut resume_liquid_after_morph = false;
-        if !native_menu { self.menu_image = menu_render::MenuImage::default(); }
+        if !native_menu && self.menu_image.is_populated() {
+            self.menu_image = menu_render::MenuImage::default();
+            motion::reset();
+        }
+        let scene = menu_render::Scene {
+            from: self.morph_from_state,
+            to: self.state,
+            frame: morph_frame.as_ref(),
+            now: frame_now,
+            time_scale: (cfg().anim_ms as f32 / 160.0).clamp(0.2, 5.0),
+        };
         let morph_just_finished = morph_frame.map(|f| f.done).unwrap_or(false);
         let draw_liquid_2x = render_scale == RENDER_SCALE
             && !frame_running
@@ -7270,7 +7507,7 @@ impl Island {
                 self.morph_scratch_to = Vec::new();
                 free_panel_scratch();
             }
-            self.menu_image.prepare(self.state, scale, morph_frame.as_ref(), self.font,
+            self.menu_image.prepare(&scene, scale, self.font,
                 icon_font_for(&self.icon_font, self.state), &lock_data);
         } else if native_clock || draw_liquid_2x {
             // Both clock and liquid overlays render straight into the shm buffer.
@@ -7422,7 +7659,7 @@ impl Island {
         let draw_dict_2x = render_scale == RENDER_SCALE
             && (dictation_morph || (!frame_running && self.state == IslandState::Dictation));
         if native_menu {
-            self.menu_image.paint(canvas, bw, bh, self.state, morph_frame.as_ref(), previous_pixels);
+            self.menu_image.paint(canvas, bw, bh, &scene, self.font, previous_pixels);
         } else if draw_liquid_2x {
             let hover_glow = (self.pill_mix * self.pill_mix * (3.0 - 2.0 * self.pill_mix))
                 .max(crate::ws_pop() * 0.55);
@@ -7538,6 +7775,15 @@ impl Island {
         // those glyphs, so dictation must never take this override.
         if render_scale == RENDER_SCALE && pill_on_top {
             draw_top_row_2x(canvas, bw, bh, self.font, Some(self.pill_mix));
+            if self.state == IslandState::TrayMenu && !frame_running && styles::current().is_some() {
+                // Drawn again at full resolution instead of scaled up.
+                let (pw, ph) = self.state.size();
+                let (ox, oy) = panel_origin(self.state);
+                let (pw, ph) = (pw * RENDER_SCALE, ph * RENDER_SCALE);
+                let mut px = vec![0u8; (pw * ph * 4) as usize];
+                styles::draw(&mut px, pw, ph, self.state, self.font, None, 0, 0, 0);
+                blit_panel(canvas, bw, bh, &px, pw, ph, (ox * RENDER_SCALE as f32).round() as i32, (oy * RENDER_SCALE as f32).round() as i32);
+            }
         }
 
         let buffer = match pool.create_buffer_in(
@@ -7613,6 +7859,9 @@ impl Island {
             if let Some(l) = &self.layer {
                 l.wl_surface().commit();
             }
+        }
+        if native_menu && !frame_running && motion::next_frame_ms().is_some() {
+            self.kick_control_anim();
         }
         if self.ws_anim_wanted {
             self.ws_anim_wanted = false;
@@ -7971,7 +8220,7 @@ impl PointerHandler for Island {
                     // "inside region" when settled — only suppress synthetic
                     // compositor Leaves emitted mid-morph or immediately after
                     // a menu state transition.
-                    let in_transition = self.morph.is_some()
+                    let in_transition = self.shell_moving()
                         || (self.state != IslandState::Collapsed
                             && self.last_state_change_at.elapsed()
                                 < std::time::Duration::from_millis(80));
@@ -7980,6 +8229,7 @@ impl PointerHandler for Island {
                         eprintln!("dynamite-rust: DBG leave -> transition guard, ignored");
                     } else {
                         self.pointer_over = false;
+                        motion::pointer(None);
                         set_pill_hovered(false);
                         set_tray_hover_idx(None);
                         crate::tray::set_menu_hover_row(None);
@@ -8018,6 +8268,15 @@ impl PointerHandler for Island {
                         event.position.1
                     );
                     self.last_click = Some(event.position);
+                    if MENU_CYCLE.contains(&self.state) {
+                        // A finger arrives without having hovered first.
+                        let (ox, oy) = panel_origin(self.state);
+                        motion::pointer(Some((event.position.0 as f32 - ox, event.position.1 as f32 - oy)));
+                        if motion::press(true) {
+                            self.draw_if_ready();
+                        }
+                    }
+                    self.finish_content_tail();
                     if self.state == IslandState::Collapsed && self.morph.is_none() && self.liquid.is_active() {
                         match self.liquid.classify_click(event.position, false) {
                             liquid::LiquidClick::OpenMusic => {
@@ -8069,7 +8328,8 @@ impl PointerHandler for Island {
                     // pattern as the live-disc check below. Settled
                     // state only: mid-morph the controls glide.
                     let music_hit = if self.state == IslandState::Music
-                        && self.morph.is_none()
+                        && styles::active(self.state).is_none()
+                        && !self.shell_moving()
                     {
                         let (x, y) = panel_origin(self.state);
                         let inset = self.state.size().1.saturating_sub(music_panel::PANEL_H);
@@ -8079,7 +8339,7 @@ impl PointerHandler for Island {
                     };
                     let action = if let Some(t) = music_hit {
                         PressAction::MusicTransport(t)
-                    } else if self.morph.is_some() {
+                    } else if self.shell_moving() {
                         self.live_disc_hit(event.position)
                             .map(PressAction::Cycle)
                             .unwrap_or_else(|| {
@@ -8145,11 +8405,13 @@ impl PointerHandler for Island {
                         }
                         PressAction::CcBtOpen => {
                             controlcenter_panel::cc_bt_submenu_set(true);
-                            self.draw_if_ready();
+                            self.turn_or_resize(1, (0.0, 1.0));
                         }
+                        // The way back out of either list.
                         PressAction::CcBtBack => {
                             controlcenter_panel::cc_bt_submenu_set(false);
-                            self.draw_if_ready();
+                            controlcenter_panel::cc_sound_submenu_set(false);
+                            self.turn_or_resize(-1, (0.0, 1.0));
                         }
                         PressAction::CcBtConnect(i) => {
                             controlcenter_panel::cc_bt_connect(i);
@@ -8157,7 +8419,7 @@ impl PointerHandler for Island {
                         }
                         PressAction::CcSoundOpen => {
                             controlcenter_panel::cc_sound_submenu_set(true);
-                            self.draw_if_ready();
+                            self.turn_or_resize(1, (0.0, 1.0));
                         }
                         PressAction::CcSoundRoute(i) => {
                             controlcenter_panel::cc_audio_select(i);
@@ -8271,8 +8533,12 @@ impl PointerHandler for Island {
                         PressAction::ThemeApply(i) => {
                             self.apply_theme(i);
                         }
+                        PressAction::ThemeControl(themes_panel::ThemeControl::Style) => {
+                            self.change_style(styles::next_id(1));
+                        }
                         PressAction::ThemeControl(ctrl) => {
                             match ctrl {
+                                themes_panel::ThemeControl::Style => {}
                                 themes_panel::ThemeControl::Auto => {
                                     let cur = cfg().theme;
                                     let target = if cur.is_empty() || cur == "auto" || cur == "ocean-glass" {
@@ -8321,7 +8587,7 @@ impl PointerHandler for Island {
                                 "dynamite-rust: DBG press -> calendar month dir={} offset={}",
                                 dir, self.cal_offset
                             );
-                            self.draw_if_ready();
+                            self.turn_page(dir, (0.0, 1.0));
                         }
                         PressAction::MusicTransport(t) => {
                             // iter36 a6b: drive playerctl/MPRIS, detached
@@ -8409,6 +8675,9 @@ impl PointerHandler for Island {
                 PointerEventKind::Release { button, .. } if button == BTN_LEFT => {
                     // iter34 a6a: end any CC slider drag.
                     self.cc_drag = None;
+                    if motion::press(false) && MENU_CYCLE.contains(&self.state) {
+                        self.draw_if_ready();
+                    }
                 }
                 PointerEventKind::Motion { .. } => {
                     let over = self.point_in_current_region(event.position);
@@ -8445,6 +8714,11 @@ impl PointerHandler for Island {
                         crate::tray::set_menu_hover_row(row);
                         hover_changed = true;
                     }
+                    if MENU_CYCLE.contains(&self.state) {
+                        let (ox, oy) = panel_origin(self.state);
+                        let local = (event.position.0 as f32 - ox, event.position.1 as f32 - oy);
+                        hover_changed |= motion::pointer(over.then_some(local));
+                    }
                     if hover_changed {
                         self.pointer_over = over;
                         set_pill_hovered(ph);
@@ -8458,16 +8732,16 @@ impl PointerHandler for Island {
                     // iter34 a6a: CC slider drag — pointer x maps to the
                     // level while the button is held; >= 0.02 steps only.
                     if let Some((which, last)) = self.cc_drag {
-                        if self.state == IslandState::ControlCenter && self.morph.is_none() {
-                            let layout = controlcenter_panel::cc_layout();
-                            let track = if which == 0 {
-                                layout.display_track
+                        if self.state == IslandState::ControlCenter && !self.shell_moving() {
+                            let (ox, oy) = panel_origin(self.state);
+                            let (px, py) = (event.position.0 as f32 - ox, event.position.1 as f32 - oy);
+                            let level = if styles::active(self.state).is_some() {
+                                styles::track(which).map_or(last, |t| t.level(px, py))
                             } else {
-                                layout.sound_track
+                                let layout = controlcenter_panel::cc_layout();
+                                let track = if which == 0 { layout.display_track } else { layout.sound_track };
+                                controlcenter_panel::thumb_level(track, px)
                             };
-                            let (ox, _) = panel_origin(self.state);
-                            let px = event.position.0 as f32 - ox;
-                            let level = controlcenter_panel::thumb_level(track, px);
                             if (level - last).abs() >= 0.02 {
                                 if which == 0 {
                                     controlcenter_panel::cc_set_display(level);
@@ -8551,6 +8825,7 @@ impl KeyboardHandler for Island {
         _serial: u32,
         event: KeyEvent,
     ) {
+        self.finish_content_tail();
         // a1 (iter22): Esc collapses from ANY open menu, not just the
         // Launcher (keyboard interactivity is Exclusive in every menu
         // state — see sync_keyboard_interactivity). Anything else goes
@@ -9042,6 +9317,16 @@ fn main() {
                         state.draw_if_ready();
                     }
                 }
+                // In a style the pill wears the wallpaper's colours too, and
+                // those can change while it is closed.
+                if state.state == IslandState::Collapsed && state.morph.is_none() && styles::current().is_some() {
+                    let now = design::palette();
+                    let now = (now.lead, now.second, now.background);
+                    if std::mem::replace(&mut state.pill_colours, now) != now {
+                        changed = true;
+                        state.draw_if_ready();
+                    }
+                }
                 if state.state == IslandState::Notifications {
                     let fp = notifications::fingerprint();
                     if state.last_notif_fingerprint != fp {
@@ -9368,6 +9653,13 @@ fn main() {
                                 let _ = library::set_accent_override(v);
                                 load_config();
                                 state.draw_if_ready();
+                            } else if let Some(id) = word.strip_prefix("style:") {
+                                let id = match id.trim() {
+                                    "next" => styles::next_id(1),
+                                    "previous" => styles::next_id(-1),
+                                    id => id,
+                                };
+                                state.change_style(if styles::find(id).is_some() { id } else { "classic" });
                             } else if word == "theme-restore" {
                                 let _ = library::restore_previous_theme();
                                 load_config();
@@ -9480,6 +9772,7 @@ fn main() {
         morph: None,
         morph_from_state: IslandState::Collapsed,
         menu_image: menu_render::MenuImage::default(),
+        control_token: None,
         morph_drawn: None,
         morph_token: None,
         morph_from_geom: morph::Geometry::collapsed(),
@@ -9536,6 +9829,7 @@ fn main() {
         wheel: wheel::Wheel::default(),
         last_click: None,
         cc_drag: None,
+        pill_colours: Default::default(),
         // iter36 a6b: resolved from config after load_config() below
         // (see the startup block) — defaults here are overwritten
         // before the event loop starts.
@@ -11397,7 +11691,7 @@ mod iter108_tests {
         let fill = (255u8,255u8,255u8);
         let ((lx, ly), (rx, ry)) = nav_disc_centres(IslandState::Power);
         for (name, (cx, cy),dir) in [("nav-left", (lx, ly),-1.0), ("nav-right", (rx, ry),1.0)] {
-            draw_nav_disc_scaled(&mut up,2*STAGE_W,2*STAGE_H,2.0*cx,2.0*cy,dir,1.0,2.0);
+            draw_nav_disc_scaled(&mut up,2*STAGE_W,2*STAGE_H,2.0*cx,2.0*cy,dir,1.0,2.0,CLASSIC_DISCS);
             let tx = (2.0 * cx - 32.0).round() as i32;
             let ty = (2.0 * cy - 32.0).round() as i32;
             // Alpha is independent of the rim, black fill and arrow colour.
@@ -12803,4 +13097,59 @@ lock_show_hint=0
         assert_eq!(preview_size((2256, 1504)), (2256, 1504));
     }
 
+}
+
+/// `DYN_STILLS=dir` writes every menu at rest as raw pixels, to compare two
+/// versions of the island byte by byte.
+#[cfg(test)]
+mod stills {
+    use super::*;
+
+    #[test]
+    fn classic_stills() {
+        let Some(dir) = std::env::var_os("DYN_STILLS").map(std::path::PathBuf::from) else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let (font, icons) = (ui_font(), load_icon_font());
+        let lock = lockscreen::LockscreenData::video_defaults(1002);
+        let mut skins = vec![theme_engine::ThemePalette::ocean_glass_fallback(), theme_engine::ThemePalette::obsidian_black()];
+        for f in std::env::var("DYN_WALLS").unwrap_or_default().split(',').filter(|f| !f.is_empty()) {
+            skins.push(theme_engine::extract_from_rgba_thumb(&std::fs::read(f).unwrap(), 154, 96, 0, "x"));
+        }
+        for (n, skin) in skins.iter().enumerate() {
+            design::set_palette(skin.clone());
+            for s in [1u32, 2] {
+                let write = |name: &str, px: &[u8]| std::fs::write(dir.join(format!("{name}-{n}-{s}x")), px).unwrap();
+                for state in [IslandState::Collapsed, IslandState::Calendar, IslandState::Power, IslandState::Wallpaper, IslandState::Themes, IslandState::Clipboard, IslandState::Notifications] {
+                    if state == IslandState::Clipboard { clipboard_panel::fill_for_stills(11, 2); }
+                    let (w, h) = state.size();
+                    let mut px = vec![0u8; (w * h * s * s * 4) as usize];
+                    draw_panel_into(&mut px, w * s, h * s, state, font, icons.as_ref(), &lock, None, (0.0, 0.0), 0, 3, 1, false);
+                    write(state.word(), &px);
+                }
+                for sample in 0..2 {
+                    let mut d = controlcenter_panel::ControlCenterData::video_defaults();
+                    if sample == 1 {
+                        (d.wifi_on, d.night_light_on, d.bluetooth_available, d.sound_level, d.notification_count) = (false, false, false, None, Some(3));
+                    }
+                    let (w, h) = (controlcenter_panel::CC_W * s, controlcenter_panel::CC_H * s);
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    controlcenter_panel::draw_controlcenter_panel(&mut px, w, h, font, icons.as_ref(), &d, (0.0, 0.0));
+                    write(&format!("cc{sample}"), &px);
+                    let song = if sample == 0 { music_panel::MusicData::idle() } else {
+                        music_panel::MusicData::playing("Joe Hisaishi", "One Summer's Day", 0.46).with_artwork(Some((0..36 * 36).flat_map(|k| [k as u8, 80, (k / 9) as u8, 255]).collect()))
+                    };
+                    let (w, h) = (music_panel::PANEL_W * s, music_panel::PANEL_H * s);
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    music_panel::draw_music_panel(&mut px, w, h, font, icons.as_ref(), &song);
+                    write(&format!("music{sample}"), &px);
+                    let mut l = launcher_panel::LauncherData::video_defaults();
+                    l.selected = sample * 3;
+                    let (w, h) = (launcher_panel::PANEL_W * s, launcher_panel::height_for_count(6) * s);
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    launcher_panel::draw_launcher_panel_with_data(&mut px, w, h, font, icons.as_ref(), &l, (0.0, 0.0));
+                    write(&format!("launcher{sample}"), &px);
+                }
+            }
+        }
+    }
 }

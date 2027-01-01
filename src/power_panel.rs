@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use fontdue::{Font, FontSettings};
 
 use crate::design as ui;
+use crate::motion;
 
 pub const PANEL_W: u32 = 348;
 pub const PANEL_H: u32 = 120;
@@ -373,13 +374,21 @@ pub fn draw_power_panel(
         None => icon_font(),
     };
 
+    let hovers: [f32; 5] = std::array::from_fn(|i| {
+        let (x, y, tw, th) = tile_rect(i);
+        motion::hover(motion::HOVER_POWER + i as u32, [x - 2.0, y - 2.0, tw + 4.0, th + 4.0])
+    });
+    let any = hovers.iter().fold(0.0f32, |a, b| a.max(*b));
     for idx in 0..5 {
+        let hover = hovers[idx];
         let tx = PAD_X + idx as f32 * (TILE_W + TILE_GAP);
         let cx = tx + TILE_W * 0.5;
         let is_lock = idx == 2;
         let st = tile_style(idx);
 
-        if is_lock {
+        // Lock is the resting default; the pointer takes the focus from it.
+        let focus = if is_lock { hover.max(1.0 - any) } else { hover };
+        if focus > 0.0 {
             ui::fill_rr_alpha(
                 canvas,
                 w,
@@ -390,7 +399,7 @@ pub fn draw_power_panel(
                 TILE_H * s,
                 10.0 * s,
                 ui::palette().foreground,
-                0.08,
+                0.08 * focus + 0.05 * hover,
             );
         }
 
@@ -409,7 +418,9 @@ pub fn draw_power_panel(
 
         let _ = (WELL_R, st.well_top, st.well_bot, st.rim_rgb, st.rim_alpha, st.glow_alpha);
 
+        // Half-pixel steps keep the glyph cache small while the icon grows.
         let icon_px = if is_lock { CENTRE_ICON_PX } else { ICON_PX };
+        let icon_px = ((icon_px + 3.5 * hover) * 2.0).round() * 0.5;
         match icon {
             Some(f) => draw_icon_glyph(
                 canvas,
@@ -419,8 +430,8 @@ pub fn draw_power_panel(
                 ICONS[idx],
                 icon_px,
                 cx,
-                ICON_CY,
-                st.glyph_rgb,
+                ICON_CY - 1.5 * hover,
+                ui::mix(st.glyph_rgb, ui::ink(), hover),
             ),
             None => draw_fallback_icon(
                 canvas,
@@ -434,7 +445,7 @@ pub fn draw_power_panel(
             ),
         }
 
-        let label_color = if is_lock { ui::INK } else { ui::INK2 };
+        let label_color = ui::mix(ui::ink2(), ui::ink(), focus);
         ui::text_mid_c(
             canvas,
             w,

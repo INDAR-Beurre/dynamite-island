@@ -234,7 +234,9 @@ pub(crate) fn rasterize_cached(
         let cov: std::sync::Arc<[u8]> = cov.into();
         // Bounded: the pill/menu sets are tiny, but a dynamic label must
         // never grow this map forever.
-        if cache.len() >= 512 {
+        // Large numerals are what weighs; count bytes as well.
+        let held: usize = cache.values().map(|(_, c)| c.len()).sum();
+        if cache.len() >= 512 || held + cov.len() > 3 << 20 {
             cache.clear();
         }
         cache.insert(key, (m, cov.clone()));

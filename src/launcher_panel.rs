@@ -19,6 +19,7 @@
 use fontdue::Font;
 
 use crate::design as ui;
+use crate::motion;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -848,23 +849,28 @@ pub fn draw_launcher_panel_with_data(
     if rows.is_empty() {
         draw_empty_state(canvas, w, h, font, s);
     } else {
+        // One highlight that travels; the rows it passes react to it.
+        let sel_row = selected_idx.saturating_sub(start).min(rows.len() - 1);
+        let target = selection_highlight_rect(l.rows[sel_row]);
+        let pitch = (l.rows[0].h).max(1.0);
+        let sel_y = motion::to(motion::LAUNCHER_SEL, target.y, motion::GLIDE, 0.15);
+        for (i, rect) in l.rows.iter().enumerate().take(rows.len()) {
+            let hover = motion::hover(motion::HOVER_LAUNCHER + i as u32, [rect.x, rect.y, rect.w, rect.h]);
+            let r = selection_highlight_rect(*rect);
+            ui::fill_rr_alpha(canvas, w, h, r.x * s, r.y * s, r.w * s, r.h * s, ROW_R * s,
+                              ui::palette().foreground, 0.045 * hover);
+        }
+        ui::accent_card(canvas, w, h, target.x * s, sel_y * s, target.w * s, target.h * s, ROW_R * s);
         for (i, app) in rows.iter().enumerate() {
             let rect = l.rows[i];
             let slot = l.icon_slots[i];
             let selected = start + i == selected_idx;
             let clip = selection_highlight_rect(rect);
 
+            let near = (1.0 - (clip.y - sel_y).abs() / pitch).clamp(0.0, 1.0);
+            // Rows lean aside while the highlight passes, and rest where they were.
+            let nudge = 14.0 * near * (1.0 - near);
             if selected {
-                ui::accent_card(
-                    canvas,
-                    w,
-                    h,
-                    clip.x * s,
-                    clip.y * s,
-                    clip.w * s,
-                    clip.h * s,
-                    ROW_R * s,
-                );
                 draw_enter_keycap(canvas, w, h, (clip.x + clip.w - 10.0) * s, clip.cy() * s, s);
             }
 
@@ -875,7 +881,7 @@ pub fn draw_launcher_panel_with_data(
                 font,
                 icon_font,
                 app,
-                slot.cx(),
+                slot.cx() + nudge * 0.5,
                 slot.cy(),
                 selected,
                 s,
@@ -889,7 +895,7 @@ pub fn draw_launcher_panel_with_data(
             let title_max_w = (right_limit - TEXT_X).max(40.0);
             let title_st = ui::Style::new(
                 ui::T_SUB * s,
-                if selected { ui::INK } else { ui::INK2 },
+                ui::mix(ui::ink2(), ui::ink(), near),
             );
             let title = ui::ellipsize(font, app.name, title_max_w * s, title_st);
             ui::text_mid(
@@ -898,7 +904,7 @@ pub fn draw_launcher_panel_with_data(
                 h,
                 font,
                 &title,
-                TEXT_X * s,
+                (TEXT_X + nudge) * s,
                 clip.cy() * s,
                 title_st,
             );

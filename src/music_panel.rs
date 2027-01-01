@@ -273,6 +273,7 @@ pub const PANEL_W: u32 = 612;
 pub const PANEL_H: u32 = 150;
 
 use crate::design as ui;
+use crate::motion;
 
 // ---------------------------------------------------------------------------
 // Geometry — 612x150 canvas, panel-relative logical px
@@ -354,6 +355,8 @@ pub struct MusicData {
     /// refresher, 1-entry cache). One image only: 36*36*4 = 5,184
     /// bytes; a failed decode is `None` — never a placeholder stamp.
     pub artwork: Option<Vec<u8>>,
+    /// The same picture at `styles::COVER` px, for the other styles.
+    pub cover: Option<std::sync::Arc<[u8]>>,
 }
 
 impl MusicData {
@@ -368,6 +371,7 @@ impl MusicData {
             length_secs: 0,
             art_url: None,
             artwork: None,
+            cover: None,
         }
     }
 
@@ -384,6 +388,7 @@ impl MusicData {
             length_secs: 0,
             art_url: None,
             artwork: None,
+            cover: None,
         }
     }
 
@@ -713,6 +718,7 @@ fn parse_playerctl(status: Option<&str>, meta: &str) -> MusicData {
             Some(art_url.to_string())
         },
         artwork: None,
+        cover: None,
     }
 }
 
@@ -780,18 +786,21 @@ fn fetch_artwork_bytes(url: &str) -> Option<Vec<u8>> {
 /// Fetch + decode one artUrl to a 36x36 RGBA thumb. None on any
 /// failure (unreachable URL, oversize payload, undecodable bytes) —
 /// the caller then draws NO tile, never a placeholder.
-fn fetch_and_decode_artwork(url: &str) -> Option<Vec<u8>> {
-    let bytes = fetch_artwork_bytes(url)?;
-    decode_artwork_thumb(&bytes)
+fn fetch_and_decode_artwork(url: &str) -> (Option<Vec<u8>>, Option<std::sync::Arc<[u8]>>) {
+    let Some(bytes) = fetch_artwork_bytes(url) else { return (None, None) };
+    (decode_artwork(&bytes, ART_THUMB), decode_artwork(&bytes, crate::styles::COVER).map(Into::into))
 }
+
+#[cfg(test)]
+fn decode_artwork_thumb(bytes: &[u8]) -> Option<Vec<u8>> { decode_artwork(bytes, ART_THUMB) }
 
 /// Sniff the magic bytes and dispatch. PNG or JPEG only — anything
 /// else (GIF, WebP, SVG, garbage) is None.
-fn decode_artwork_thumb(bytes: &[u8]) -> Option<Vec<u8>> {
+fn decode_artwork(bytes: &[u8], t: usize) -> Option<Vec<u8>> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        decode_png_artwork(bytes)
+        decode_png_artwork(bytes, t)
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        decode_jpeg_artwork(bytes)
+        decode_jpeg_artwork(bytes, t)
     } else {
         None
     }
@@ -858,7 +867,7 @@ fn art_png_row_to_rgba(row: &[u8], ct: png::ColorType, w: usize, out: &mut [u8])
 /// `decode_png_thumb` — peak is one row + 36x36 f32 accumulators
 /// (~26 KB); the full image is never materialised. None on any
 /// failure (caller draws NO tile).
-fn decode_png_artwork(bytes: &[u8]) -> Option<Vec<u8>> {
+fn decode_png_artwork(bytes: &[u8], t: usize) -> Option<Vec<u8>> {
     use std::io::Cursor;
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -880,7 +889,6 @@ fn decode_png_artwork(bytes: &[u8]) -> Option<Vec<u8>> {
     let s = w.min(h);
     let ox = (w - s) / 2;
     let oy = (h - s) / 2;
-    let t = ART_THUMB;
     let mut acc = vec![0f32; t * t * 4];
     let mut wsum = vec![0f32; t * t];
     let mut row_rgba = vec![0u8; w * 4];
@@ -950,7 +958,7 @@ fn decode_png_artwork(bytes: &[u8]) -> Option<Vec<u8>> {
 /// transient, freed right after downscale) — same pattern as
 /// wallpaper_blur's `decode_jpeg_to_logical`, but down to a thumb.
 /// None on any failure (caller draws NO tile).
-fn decode_jpeg_artwork(bytes: &[u8]) -> Option<Vec<u8>> {
+fn decode_jpeg_artwork(bytes: &[u8], t: usize) -> Option<Vec<u8>> {
     let mut dec = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
     dec.decode_headers().ok()?;
     let info = dec.info()?;
@@ -965,7 +973,6 @@ fn decode_jpeg_artwork(bytes: &[u8]) -> Option<Vec<u8>> {
     let s = w.min(h);
     let ox = (w - s) / 2;
     let oy = (h - s) / 2;
-    let t = ART_THUMB;
     let mut thumb = vec![0u8; t * t * 4];
     for ty in 0..t {
         let y0 = oy + ty * s / t;
@@ -1129,7 +1136,7 @@ fn ensure_refresher() {
             // MUSIC_CACHE (<= 5,184 B) = <= ~10.4 KB, flat — no
             // unbounded cache, no per-track accumulation.
             let mut last_url: Option<String> = None;
-            let mut last_art: Option<Vec<u8>> = None;
+            let mut last_art = (None, None);
             // iter114 W3: sticky selection — the player the last
             // poll selected, carried across polls for the tie-break
             // and the keep-alive in select_player().
@@ -1159,17 +1166,17 @@ fn ensure_refresher() {
                 }
                 match &data.art_url {
                     Some(url) if Some(url) == last_url.as_ref() => {
-                        data.artwork = last_art.clone();
+                        (data.artwork, data.cover) = last_art.clone();
                     }
                     Some(url) => {
                         let art = fetch_and_decode_artwork(url);
                         last_url = Some(url.clone());
                         last_art = art.clone();
-                        data.artwork = art;
+                        (data.artwork, data.cover) = art;
                     }
                     None => {
                         last_url = None;
-                        last_art = None;
+                        last_art = (None, None);
                     }
                 }
                 if let Some(cache) = MUSIC_CACHE.get() {
@@ -1185,8 +1192,17 @@ fn ensure_refresher() {
 /// call). Cheap clone; never runs a command on the calling thread.
 pub fn live_cached() -> MusicData {
     let cache = MUSIC_CACHE.get_or_init(|| std::sync::RwLock::new(MusicData::idle()));
-    ensure_refresher();
+    #[cfg(test)]
+    let live = !crate::controlcenter_panel::SAMPLE.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    let live = true;
+    if live { ensure_refresher(); }
     cache.read().unwrap().clone()
+}
+
+#[cfg(test)]
+pub(crate) fn show_sample(data: MusicData) {
+    *MUSIC_CACHE.get_or_init(|| std::sync::RwLock::new(MusicData::idle())).write().unwrap() = data;
 }
 
 /// Cheap fingerprint of the cached player state for the 1 s
@@ -1868,6 +1884,7 @@ pub fn draw_music_panel(
     let bar_x0 = col_x0 * s + ts_slot;
     let bar_w = (COL_X1 * s - ts_slot - bar_x0).max(20.0);
     let bar_h = 6.0 * s;
+    let shown = motion::to(motion::MUSIC + 1, data.progress.clamp(0.0, 1.0), motion::TRACK, 0.0005);
     ui::slider_bar(
         canvas,
         w,
@@ -1876,7 +1893,7 @@ pub fn draw_music_panel(
         progress_cy * s - bar_h * 0.5,
         bar_w,
         bar_h,
-        data.progress.clamp(0.0, 1.0),
+        shown,
     );
 
     // (f) Tactile circular glass prev/next buttons + luminous primary circular play/pause button.
@@ -1886,6 +1903,8 @@ pub fn draw_music_panel(
         col_cx + CTRL_HALF_SPREAD,
     ];
     for (idx, &cx) in ctrl_cx.iter().enumerate() {
+        let hover = motion::hover(motion::HOVER_MUSIC + idx as u32,
+            [cx - CTRL_MAIN_R - 3.0, CTRL_CY - CTRL_MAIN_R - 3.0, 2.0 * CTRL_MAIN_R + 6.0, 2.0 * CTRL_MAIN_R + 6.0]);
         if idx == 1 {
             ui::glow_radial(
                 canvas,
@@ -1897,17 +1916,9 @@ pub fn draw_music_panel(
                 ui::ACCENT,
                 0.24,
             );
-            let d = (CTRL_MAIN_R * 2.0) * s;
-            ui::accent_pill_grad(
-                canvas,
-                w,
-                h,
-                (cx - CTRL_MAIN_R) * s,
-                (CTRL_CY - CTRL_MAIN_R) * s,
-                d,
-                d,
-                CTRL_MAIN_R * s,
-            );
+            let r = CTRL_MAIN_R + 1.6 * hover;
+            let d = r * 2.0 * s;
+            ui::accent_pill_grad(canvas, w, h, (cx - r) * s, (CTRL_CY - r) * s, d, d, r * s);
             draw_transport_icon(
                 canvas,
                 w,
@@ -1920,7 +1931,8 @@ pub fn draw_music_panel(
                 ui::on_accent(),
             );
         } else {
-            // Pure minimal: borderless side transport glyphs on plain black.
+            // Borderless side transport glyphs; a well appears under the pointer.
+            ui::disc_alpha(canvas, w, h, cx * s, CTRL_CY * s, CTRL_MAIN_R * s, ui::ink(), 0.10 * hover);
             draw_transport_icon(
                 canvas,
                 w,

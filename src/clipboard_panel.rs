@@ -82,6 +82,7 @@ use fontdue::Font;
 use std::sync::Mutex;
 
 use crate::design as ui;
+use crate::motion;
 
 // ---------------------------------------------------------------------------
 // Constants — Obsidian Precision Glass Clipboard (504 wide, dynamic height).
@@ -305,6 +306,20 @@ fn filtered_indices(cache: &ClipboardCache) -> Vec<usize> {
 }
 
 /// Number of rows actually drawn (filtered, capped at 8).
+/// The rows on screen, for `styles`.
+pub fn view() -> crate::styles::Clips {
+    with_cache(|c| {
+        let found = filtered_indices(c);
+        let selected = c.selected.min(found.len().saturating_sub(1));
+        let offset = c.offset.min(found.len().saturating_sub(MAX_VISIBLE_ROWS));
+        let rows: Vec<_> = found.iter().skip(offset).take(MAX_VISIBLE_ROWS).map(|i| {
+            let e = &c.entries[*i];
+            crate::styles::Clip { label: e.label.clone(), about: entry_metadata(e), image: e.thumb.clone() }
+        }).collect();
+        crate::styles::Clips { query: c.query.clone(), selected: selected.saturating_sub(offset), rows, offset, total: found.len() }
+    })
+}
+
 pub fn visible_row_count() -> usize {
     with_cache(|c| filtered_indices(c).len().min(MAX_VISIBLE_ROWS))
 }
@@ -2055,6 +2070,15 @@ pub fn draw_clipboard_panel(
         let end = (start + MAX_VISIBLE_ROWS).min(idx.len());
         let _ = has_query; // Pure minimal: no redundant section header.
 
+        let sel_row = selected.saturating_sub(start).min((end - start).saturating_sub(1));
+        let sel_y = motion::to(motion::CLIP_SEL, ROW_Y0 + sel_row as f32 * ROW_PITCH, motion::GLIDE, 0.15);
+        for i in 0..end - start {
+            let y = ROW_Y0 + i as f32 * ROW_PITCH;
+            let hover = motion::hover(motion::HOVER_CLIP + i as u32, [ROW_X, y, ROW_W, ROW_H]);
+            ui::fill_rr_alpha(canvas, w, h, ROW_X * s, y * s, ROW_W * s, ROW_H * s, ROW_R * s,
+                              ui::palette().foreground, 0.045 * hover);
+        }
+        ui::accent_card(canvas, w, h, ROW_X * s, sel_y * s, ROW_W * s, ROW_H * s, ROW_R * s);
         for (i, &ei) in idx[start..end].iter().enumerate() {
             let entry = &c.entries[ei];
             let rect = ClipRect {
@@ -2064,19 +2088,6 @@ pub fn draw_clipboard_panel(
                 h: ROW_H,
             };
             let is_selected = i + start == selected;
-            if is_selected {
-                ui::accent_card(
-                    canvas,
-                    w,
-                    h,
-                    rect.x * s,
-                    rect.y * s,
-                    rect.w * s,
-                    rect.h * s,
-                    ROW_R * s,
-                );
-                // Pure minimal: clean flat highlight on selected row only; unselected rows sit directly on #000000.
-            }
 
             let thumb_cx = THUMB_X + THUMB_SIZE as f32 * 0.5;
             let thumb_cy = rect.cy();
@@ -2509,4 +2520,16 @@ mod tests {
         assert_eq!(canvas[bot_i + 3], 255);
         assert!(canvas[bot_i] > 0 || canvas[bot_i + 1] > 0 || canvas[bot_i + 2] > 0);
     }
+}
+
+#[cfg(test)]
+pub fn fill_for_stills(n: usize, selected: usize) {
+    with_cache(|c| {
+        c.entries = (0..n).map(|i| ClipEntry {
+            id: i.to_string(), raw_line: String::new(), label: format!("Entry number {i} with some text"), is_image: i % 3 == 1,
+            thumb: (i % 3 == 1).then(|| (0..32 * 32).flat_map(|k| [k as u8, i as u8 * 20, 90, 255]).collect()),
+        }).collect();
+        c.selected = selected;
+        c.offset = 0;
+    });
 }

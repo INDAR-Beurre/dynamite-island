@@ -1226,7 +1226,7 @@ pub fn set_menu_hover_row(row: Option<usize>) {
     );
 }
 
-fn menu_hover_row() -> Option<usize> {
+pub fn menu_hover_row() -> Option<usize> {
     let v = MENU_HOVER_ROW.load(std::sync::atomic::Ordering::Relaxed);
     if v >= 0 { Some(v as usize) } else { None }
 }
@@ -1447,6 +1447,24 @@ pub fn draw_tray_cluster_2x(
         };
         let cx0 = cap_x + slide_logical;
         let r = cap_h * 0.5;
+        if let Some((tile, inks)) = crate::styles::bare(cap_w, cap_h, scale) {
+            let (x, y) = ((cx0 * scale).round() as i32, (cap_y * scale).round() as i32);
+            tile.place(canvas, bw, bh, x, y, scale, clip_x_min, pop);
+            for (i, (cx, cy)) in crate::tray_icon_centres(items.len()).iter().enumerate() {
+                let it = &items[i];
+                let (cx, hovered) = (*cx + slide_logical, hover_idx == Some(i));
+                let (x0, y0) = (((cx - 8.0) * scale).round() as i32, ((*cy - 8.0) * scale).round() as i32);
+                let ink = inks[hovered as usize];
+                let usable = |p: &[u8]| mean_alpha(p) <= 0.62;
+                match (&it.icon32, &it.icon) {
+                    (Some(p), _) if scale >= 1.5 && usable(p) => blit_rgba_flat_clipped(canvas, bw, bh, x0, y0, p, 32, clip_x_min, pop, ink),
+                    (_, Some(p)) if usable(p) => blit_rgba16_scaled_clipped(canvas, bw, bh, x0, y0, p, scale, clip_x_min, pop, ink),
+                    _ => draw_placeholder_disc_scaled_clipped(canvas, bw, bh, cx * scale, *cy * scale, font,
+                        if it.title.is_empty() { &it.id } else { &it.title }, scale, clip_x_min, pop, hovered),
+                }
+            }
+            return;
+        }
 
         // 1. Subtle soft ambient drop shadow under the tray companion capsule.
         {

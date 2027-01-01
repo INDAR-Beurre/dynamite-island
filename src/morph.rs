@@ -304,8 +304,11 @@ pub struct MorphFrame {
     /// Incoming content scale: INCOMING_SCALE_START -> 1.0, same window.
     /// (v1: the integrator may ignore this and use opacity only.)
     pub incoming_scale: f32,
-    /// True once raw progress reaches 1.0 — the morph is over and the
-    /// island must be drawn settled at the exact target geometry.
+    /// Time since the morph started, in ms. Unlike `raw_progress` it keeps
+    /// counting through the content tail.
+    pub elapsed_ms: f32,
+    /// True once the shell has landed and the content tail is over; the
+    /// island must then be drawn settled at the exact target geometry.
     pub done: bool,
 }
 
@@ -333,9 +336,16 @@ pub struct Morph {
     start: Instant,
     duration: Duration,
     easing: Easing,
+    /// Extra time after the shell lands, for content still arriving.
+    tail: Duration,
 }
 
 impl MorphFrame {
+    /// The shell is at its target; at most the content tail is still running.
+    pub fn landed(&self) -> bool {
+        self.raw_progress >= 1.0
+    }
+
     /// Pulse about the existing hit centre and stay inside the stage margin.
     pub fn disc_scale(&self) -> f32 {
         let t = self.raw_progress;
@@ -357,6 +367,7 @@ impl Morph {
             start: Instant::now(),
             duration,
             easing,
+            tail: Duration::ZERO,
         }
     }
 
@@ -397,7 +408,19 @@ impl Morph {
             start,
             duration,
             easing,
+            tail: Duration::ZERO,
         }
+    }
+
+    /// Keep reporting frames (at the exact target geometry) for `tail` after
+    /// the shell lands, so staggered content can finish arriving.
+    pub fn with_tail(mut self, tail: Duration) -> Self {
+        self.tail = tail;
+        self
+    }
+
+    fn tail_over(&self, now: Instant) -> bool {
+        now.duration_since(self.start) >= self.duration + self.tail
     }
 
     /// Start a replacement morph from the CURRENT interpolated geometry
@@ -434,7 +457,7 @@ impl Morph {
     /// no settle and finish at `duration`; morphs with a growing dimension
     /// hold the overshoot for SETTLE_MS past `duration` and finish then.
     pub fn is_done(&self, now: Instant) -> bool {
-        self.raw_progress(now) >= 1.0 && self.settle_t(now) >= 1.0
+        self.raw_progress(now) >= 1.0 && self.settle_t(now) >= 1.0 && self.tail_over(now)
     }
 
     /// Settle time progress at `now`: 0 during growth (and for its first
@@ -474,9 +497,13 @@ impl Morph {
             0.0
         };
         let growing = self.to.width > self.from.width || self.to.height > self.from.height;
-        let done = raw >= 1.0 && (!growing || settle_t >= 1.0);
+        let done = raw >= 1.0 && (!growing || settle_t >= 1.0) && self.tail_over(now);
         let over = self.overshoot_at(settle_t) * smoothstep(0.50, 1.0, raw);
-        self.frame_with(raw, over, done)
+        let mut frame = self.frame_with(raw, over, done);
+        if raw >= 1.0 {
+            frame.elapsed_ms = now.duration_since(self.start).as_secs_f32() * 1000.0;
+        }
+        frame
     }
 
     /// The full frame at raw time progress `raw` (0..1) with NO settle
@@ -560,6 +587,7 @@ impl Morph {
             outgoing_opacity: 1.0 - out_t,
             incoming_opacity: in_t,
             incoming_scale: INCOMING_SCALE_START + (1.0 - INCOMING_SCALE_START) * in_t,
+            elapsed_ms: raw * self.duration.as_secs_f32() * 1000.0,
             done,
         }
     }

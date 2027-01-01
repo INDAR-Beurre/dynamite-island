@@ -78,6 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/INDAR-Beurre/dynamite-island/main/i
 - **🎛️ Control Center** — Wi-Fi, Bluetooth, Brightness, Volume, notification preview, Power actions and a linked Display Scaler.
 - **🔔 Notifications & Volume/Brightness OSD** — Mirrors `org.freedesktop.Notifications` over D-Bus without replacing your daemon. Volume and brightness keys expand the pill cleanly.
 - **🎵 Music, 📅 Calendar, 📋 Clipboard, 🖼️ Wallpapers & 🎨 Themes** — Built-in panels with polished one-bounce morphs and a strict 2 px spacing grid.
+- **🎭 Six Styles** — `Classic` is the default. `Solid`, `Pixel`, `Paper`, `Manga` and `Orbit` draw every menu, the pill, notifications, the volume and brightness displays, voice dictation and the tray in a look of their own, in the wallpaper's colours. Switch with the *Style* button in Themes, in Dynamite Settings, or with `style:<name>` on the socket.
 - **🎙️ Hold-to-Speak Dictation** — [`tools/dictation/`](tools/dictation/README.md) records while a key is held, transcribes with **Gemini Transcribe 1**, and shows the waveform inside the default pill. Long speech is chunked for reliability.
 - **⚙️ Dynamite Settings** — a monochrome GTK 4 control panel with Overview, Island, Motion & interaction, Lock screen, Power & caffeine8, Dictation, Keyboard and About pages. Changes apply live, config writes are atomic, unknown keys are preserved, and lock previews close automatically after six seconds.
 - **🖥️ Display Scaler** — a redesigned per-display scale menu with live preview and automatic 15-second revert, reachable from Control Center and the launcher.
@@ -123,7 +124,7 @@ Drive any panel via `$XDG_RUNTIME_DIR/dynamite-rust.sock`:
 printf 'controlcenter' | socat - UNIX-SENDTO:"$XDG_RUNTIME_DIR/dynamite-rust.sock"
 ```
 
-Supported commands include `collapsed`, `controlcenter`, `music`, `calendar`, `themes`, `clipboard`, `wallpaper`, `lock-preview`, `lockscreen`, `unlock`, `dictation_start`, `dictation_end` ([full contract](docs/socket-contract.md)).
+Supported commands include `collapsed`, `controlcenter`, `music`, `calendar`, `themes`, `style:<name>` (also `style:next`), `clipboard`, `wallpaper`, `lock-preview`, `lockscreen`, `unlock`, `dictation_start`, `dictation_end` ([full contract](docs/socket-contract.md)).
 
 ---
 
@@ -186,6 +187,7 @@ Edit `~/.config/dynamite-rust/config.conf` (`key=value`, `#` comments). Defaults
 | `lock_show_date` | `true` | `bool` | Show the date under the lock clock |
 | `lock_show_hint` | `true` | `bool` | Show the unlock prompt |
 | `theme` | `—` | name | Island accent palette (`--apply-theme NAME`) |
+| `style` | `classic` | name | How the island and its menus are drawn: `classic`, `solid`, `pixel`, `paper`, `manga` or `orbit`. Colours still come from the theme |
 | `wallpaper` | `—` | filename | Wallpaper file for frost sampling |
 
 > **Tip:** Make sure a wallpaper daemon like `swaybg` is running so the frosted glass has a background to sample.

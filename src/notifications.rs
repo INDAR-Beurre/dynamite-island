@@ -1203,7 +1203,7 @@ fn run_power_monitor() {
 // Solid black surface #000000, crisp hairline rim, scrollable list
 // ---------------------------------------------------------------------------
 
-const HDR_H: f32 = 46.0;
+pub const HDR_H: f32 = 46.0;
 const PAD: f32 = 14.0;
 const CARD_H: f32 = 62.0;
 const CARD_GAP: f32 = 8.0;
@@ -1219,6 +1219,31 @@ pub fn center_panel_size() -> (u32, u32) {
     };
     CENTER_HEIGHT_CACHE.store(h, Ordering::Relaxed);
     (CENTER_W, h)
+}
+
+/// What the list shows right now.
+pub struct CenterView {
+    pub items: Vec<NotifEntry>,
+    pub dnd: bool,
+    pub scroll: f32,
+    /// What the pointer is on.
+    pub card: Option<u32>,
+    pub close: Option<u32>,
+    pub on_dnd: bool,
+    pub on_clear: bool,
+}
+
+pub fn center_view() -> CenterView {
+    let st = store().read().unwrap();
+    CenterView {
+        items: st.history.clone(), dnd: st.dnd, scroll: st.scroll_px,
+        card: st.hover_id, close: st.hover_close_id, on_dnd: st.hover_dnd, on_clear: st.hover_clear,
+    }
+}
+
+/// Card `i` of the list: x, y, width, height.
+pub fn card_rect(i: usize, scroll: f32) -> (f32, f32, f32, f32) {
+    (PAD, HDR_H + 4.0 + i as f32 * (CARD_H + CARD_GAP) - scroll, CENTER_W as f32 - 2.0 * PAD, CARD_H)
 }
 
 pub fn scroll_center(delta_lines: f32) {
@@ -1255,7 +1280,7 @@ pub fn update_center_hover(px: f32, py: f32) -> bool {
     old != (st.hover_id, st.hover_close_id, st.hover_dnd, st.hover_clear)
 }
 
-fn dnd_btn_rect(w: f32, has_clear: bool) -> (f32, f32, f32, f32) {
+pub fn dnd_btn_rect(w: f32, has_clear: bool) -> (f32, f32, f32, f32) {
     let bw = 56.0;
     let bh = 22.0;
     let bx = if has_clear {
@@ -1266,7 +1291,7 @@ fn dnd_btn_rect(w: f32, has_clear: bool) -> (f32, f32, f32, f32) {
     (bx, 13.0, bw, bh)
 }
 
-fn clear_btn_rect(w: f32) -> (f32, f32, f32, f32) {
+pub fn clear_btn_rect(w: f32) -> (f32, f32, f32, f32) {
     (w - PAD - 50.0, 13.0, 50.0, 22.0)
 }
 

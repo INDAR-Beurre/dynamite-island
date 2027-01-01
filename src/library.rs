@@ -409,7 +409,11 @@ pub fn resolve_palette(theme_name: &str, wallpaper_file: &str, accent_override: 
             let thumb_ref = thumb.as_deref().map(|v| (v, 154usize, 96usize));
             crate::theme_engine::extract_for_wallpaper(&wp_path, thumb_ref, "auto")
         }
-        "obsidian" | "solid-black" => crate::theme_engine::ThemePalette::obsidian_black(),
+        "obsidian" | "solid-black" => {
+            // The body stays black; what is on it still belongs to the wallpaper.
+            let own = resolve_palette("auto", wallpaper_file, "");
+            crate::theme_engine::ThemePalette { lead: own.lead, second: own.second, ..crate::theme_engine::ThemePalette::obsidian_black() }
+        }
         other => {
             if let Some(m) = manifest() {
                 if let Some(t) = m.theme(other) {

@@ -76,6 +76,10 @@ pub struct ThemePalette {
     pub selection: [u8; 3],
     pub shadow: [u8; 3],
     pub on_accent: [u8; 3],
+    /// The colour the wallpaper is remembered by, and the one that answers it.
+    /// Everything that is on, selected or large is drawn in these two.
+    pub lead: [u8; 3],
+    pub second: [u8; 3],
     pub is_obsidian: bool,
     pub hash: u64,
 }
@@ -106,6 +110,8 @@ impl ThemePalette {
             selection: [0x24, 0x3C, 0x50],           // #243C50
             shadow: [0x06, 0x0B, 0x12],              // #060B12
             on_accent: [0x10, 0x1B, 0x29],           // dark navy on warm peach
+            lead: [0x6F, 0xC3, 0xEE],
+            second: [0xFF, 0xC0, 0x85],
             is_obsidian: false,
             hash: 0,
         }
@@ -136,6 +142,8 @@ impl ThemePalette {
             selection: [26, 26, 26],
             shadow: [0, 0, 0],
             on_accent: [0, 0, 0],
+            lead: [245, 245, 245],
+            second: [170, 170, 170],
             is_obsidian: true,
             hash: 0,
         }
@@ -156,9 +164,27 @@ impl ThemePalette {
     /// Apply a user accent override while keeping text contrast legible.
     pub fn with_accent_override(mut self, rgb: [u8; 3]) -> Self {
         self.accent = rgb;
+        self.lead = rgb;
         self.border_active = mix_rgb(self.border, rgb, 0.72);
         self.on_accent = best_on_color(rgb, self.background, [248, 250, 252]);
         self
+    }
+
+    /// This palette, `t` of the way to `to`.
+    pub fn towards(&self, to: &Self, t: f32) -> Self {
+        let mut p = to.clone();
+        let from = [self.background, self.surface, self.surface_elevated, self.surface_translucent, self.primary,
+                    self.secondary, self.accent, self.foreground, self.foreground_muted, self.border,
+                    self.border_active, self.success, self.warning, self.error, self.selection, self.shadow,
+                    self.on_accent, self.lead, self.second];
+        let slots = [&mut p.background, &mut p.surface, &mut p.surface_elevated, &mut p.surface_translucent, &mut p.primary,
+                     &mut p.secondary, &mut p.accent, &mut p.foreground, &mut p.foreground_muted, &mut p.border,
+                     &mut p.border_active, &mut p.success, &mut p.warning, &mut p.error, &mut p.selection, &mut p.shadow,
+                     &mut p.on_accent, &mut p.lead, &mut p.second];
+        for (slot, from) in slots.into_iter().zip(from) {
+            *slot = mix_rgb(from, *slot, t);
+        }
+        p
     }
 
     /// Secondary ink sitting halfway between foreground and muted foreground.
@@ -197,7 +223,8 @@ impl ThemePalette {
                 "\"surface_translucent\":\"{}\",\"primary\":\"{}\",\"secondary\":\"{}\",",
                 "\"accent\":\"{}\",\"foreground\":\"{}\",\"foreground_muted\":\"{}\",",
                 "\"border\":\"{}\",\"border_active\":\"{}\",\"success\":\"{}\",",
-                "\"warning\":\"{}\",\"error\":\"{}\",\"selection\":\"{}\",\"shadow\":\"{}\"}}"
+                "\"warning\":\"{}\",\"error\":\"{}\",\"selection\":\"{}\",\"shadow\":\"{}\",",
+                "\"lead\":\"{}\",\"second\":\"{}\"}}"
             ),
             escape_json(&self.name),
             self.source.as_str(),
@@ -218,6 +245,8 @@ impl ThemePalette {
             hex6(self.error),
             hex6(self.selection),
             hex6(self.shadow),
+            hex6(self.lead),
+            hex6(self.second),
         )
     }
 
@@ -251,7 +280,11 @@ impl ThemePalette {
         let shadow = get_c("shadow").unwrap_or([0x06, 0x0B, 0x12]);
         let is_obsidian = source == ThemeSource::Obsidian;
         let on_accent = best_on_color(accent, bg, [248, 250, 252]);
+        // Entries cached before these existed are extracted again.
+        let (lead, second) = (get_c("lead")?, get_c("second")?);
         Some(Self {
+            lead,
+            second,
             name,
             source,
             background: bg,
@@ -507,6 +540,86 @@ fn hue_deg(h_rad: f32) -> f32 {
     if d < 0.0 { d + 360.0 } else { d }
 }
 
+/// The lightness at which a hue is at its most colourful.
+fn cusp(hue: f32) -> f32 {
+    const AT: [(f32, f32); 10] = [(-10.0, 0.70), (29.0, 0.68), (55.0, 0.76), (75.0, 0.82), (100.0, 0.89),
+                                  (145.0, 0.82), (195.0, 0.83), (255.0, 0.73), (300.0, 0.71), (350.0, 0.70)];
+    let h = hue.rem_euclid(360.0);
+    for p in AT.windows(2) {
+        if h <= p[1].0 {
+            return p[0].1 + (p[1].1 - p[0].1) * (h - p[0].0) / (p[1].0 - p[0].0);
+        }
+    }
+    0.70
+}
+
+/// `hue` (degrees) as strong as the screen allows, up to `chroma`.
+fn vivid(hue: f32, chroma: f32) -> [u8; 3] {
+    let (l, h) = (cusp(hue), hue.to_radians());
+    let mut c = chroma;
+    // Outside the gamut channels clip and the hue drifts: back off instead.
+    while c > 0.02 {
+        let rgb = oklch_to_rgb(l, c, h);
+        let [_, got, gh] = rgb_to_oklch(rgb);
+        if (got - c).abs() < 0.006 && (gh - h).sin().abs() < 0.035 {
+            return rgb;
+        }
+        c -= 0.005;
+    }
+    oklch_to_rgb(l, c, h)
+}
+
+/// The two colours a picture is remembered by. Colourful pixels vote for
+/// their hue, so a red gate wins over the grey sky around it.
+fn signature(pixels: impl Iterator<Item = [f32; 3]>, neutral: [u8; 3]) -> ([u8; 3], [u8; 3]) {
+    const BINS: usize = 36;
+    let mut votes = [0.0f32; BINS];
+    let mut chroma = [0.0f32; BINS];
+    let mut n = 0.0f32;
+    for lab in pixels {
+        n += 1.0;
+        let c = lab[1].hypot(lab[2]);
+        // Near black, a hue is noise.
+        let v = (c - 0.03).max(0.0) * ((lab[0] - 0.18) / 0.25).clamp(0.0, 1.0);
+        if v > 0.0 {
+            let b = (hue_deg(lab[2].atan2(lab[1])) / 10.0) as usize % BINS;
+            votes[b] += v;
+            chroma[b] += v * c;
+        }
+    }
+    let around = |a: &[f32; BINS], b: usize| a[(b + BINS - 1) % BINS] + 2.0 * a[b] + a[(b + 1) % BINS];
+    let score: [f32; BINS] = std::array::from_fn(|b| around(&votes, b));
+    let best = |allow: &dyn Fn(usize) -> f32| {
+        (0..BINS).max_by(|a, b| (score[*a] * allow(*a)).total_cmp(&(score[*b] * allow(*b)))).unwrap_or(0)
+    };
+    let strength = |b: usize| (around(&chroma, b) / score[b].max(1e-6) * 1.45).clamp(0.10, 0.20);
+    let hue = |b: usize| {
+        // The centre of gravity, not the middle of the bin.
+        let (l, c, r) = (votes[(b + BINS - 1) % BINS], votes[b], votes[(b + 1) % BINS]);
+        b as f32 * 10.0 + 5.0 + 10.0 * (r - l) / (l + 2.0 * c + r).max(1e-6)
+    };
+    // Skies are blue in most pictures. What glows warm in one is what you
+    // remember it by.
+    let first = best(&|b| if b <= 10 || b >= 31 { 1.6 } else { 1.0 });
+    if score[first] / n.max(1.0) < 0.004 {
+        // A picture without colour gets an island without colour.
+        return (neutral, mix_rgb([0; 3], neutral, 0.66));
+    }
+    let apart = |b: usize| {
+        let d = b.abs_diff(first) * 10;
+        d.min(360 - d)
+    };
+    let other = best(&|b| if apart(b) < 50 { 0.0 } else { apart(b) as f32 });
+    let lead = vivid(hue(first), strength(first));
+    let second = if score[other] > score[first] * 0.03 && apart(other) >= 50 {
+        vivid(hue(other), strength(other))
+    } else {
+        // One colour only: answer with a pale version of it.
+        oklch_to_rgb(0.92, 0.045, hue(first).to_radians())
+    };
+    (lead, second)
+}
+
 /// Extract a quiet, cohesive Ocean-Glass semantic palette from an RGB8 buffer.
 /// Input is internally strided down to at most ~128x128 samples; zero mutation.
 pub fn extract_from_rgb(rgb: &[u8], w: usize, h: usize, hash: u64, name: &str) -> ThemePalette {
@@ -704,6 +817,7 @@ pub fn extract_from_rgb(rgb: &[u8], w: usize, h: usize, hash: u64, name: &str) -
 
     let border_active = mix_rgb(border, primary, 0.85);
     let on_accent = best_on_color(accent, background, [248, 250, 252]);
+    let (lead, second) = signature(samples.iter().map(|(lab, _)| *lab), foreground);
 
     ThemePalette {
         name: name.to_string(),
@@ -728,6 +842,8 @@ pub fn extract_from_rgb(rgb: &[u8], w: usize, h: usize, hash: u64, name: &str) -
         selection: surface_elevated,
         shadow,
         on_accent,
+        lead,
+        second,
         is_obsidian: false,
         hash,
     }
@@ -804,6 +920,7 @@ pub fn from_theme_dots(name: &str, dots: &[(u8, u8, u8); 6]) -> ThemePalette {
 
     let border_active = mix_rgb(border, primary, 0.85);
     let on_accent = best_on_color(accent, background, [248, 250, 252]);
+    let (lead, second) = signature(dots.iter().map(|d| rgb_to_oklab(to_arr(*d))), foreground);
 
     ThemePalette {
         name: name.to_string(),
@@ -828,6 +945,8 @@ pub fn from_theme_dots(name: &str, dots: &[(u8, u8, u8); 6]) -> ThemePalette {
         selection: surface_elevated,
         shadow,
         on_accent,
+        lead,
+        second,
         is_obsidian: false,
         hash: 0,
     }
@@ -1078,12 +1197,41 @@ mod tests {
     }
 
     #[test]
+    fn the_lead_is_the_colour_you_remember() {
+        // A grey sky with a small red gate, and the same without the gate.
+        let grey = [118u8, 122, 128];
+        let mut rgb: Vec<u8> = grey.repeat(64 * 64);
+        for i in 0..200 {
+            rgb[i * 3..i * 3 + 3].copy_from_slice(&[214, 48, 36]);
+        }
+        let p = extract_from_rgb(&rgb, 64, 64, 1, "gate");
+        assert!(p.lead[0] > 200 && p.lead[0] > p.lead[2] + 80, "{:?}", p.lead);
+        assert!(contrast_ratio(p.lead, p.background) >= 4.5);
+        let p = extract_from_rgb(&grey.repeat(64 * 64), 64, 64, 1, "grey");
+        assert_eq!(p.lead, p.foreground);
+    }
+
+    /// Prints the two colours for every wallpaper thumb in `DYN_THUMBS`.
+    #[test]
+    fn signature_dump() {
+        let Some(dir) = std::env::var_os("DYN_THUMBS") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with("-154.rgba")).collect();
+        files.sort();
+        for f in files {
+            let p = extract_from_rgba_thumb(&std::fs::read(&f).unwrap(), 154, 96, 0, "x");
+            println!("SIG {} {} {} {}", f.display(), hex6(p.background), hex6(p.lead), hex6(p.second));
+        }
+    }
+
+    #[test]
     fn json_roundtrip_preserves_tokens() {
         let p = ThemePalette::ocean_glass_fallback();
         let line = p.to_json();
         let parsed = ThemePalette::from_json_line(&line).expect("parse");
         assert_eq!(parsed.background, p.background);
         assert_eq!(parsed.accent, p.accent);
+        assert_eq!((parsed.lead, parsed.second), (p.lead, p.second));
         assert_eq!(parsed.primary, p.primary);
         assert_eq!(parsed.foreground, p.foreground);
         assert_eq!(parsed.border, p.border);

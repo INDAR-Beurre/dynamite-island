@@ -22,6 +22,7 @@ use fontdue::Font;
 use std::sync::Mutex;
 
 use crate::design as ui;
+use crate::motion;
 
 // ---------------------------------------------------------------------------
 // Constants & Layout (600x366)
@@ -87,11 +88,14 @@ const FOOTER_CY: f32 = 318.0;
 /// Header quick controls (right of title, left of count badge).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeControl {
+    /// The next look of the whole island.
+    Style,
     Auto,
     Accent,
     Undo,
 }
 
+pub const CTRL_STYLE: (f32, f32, f32, f32) = (262.0, 15.0, 56.0, 22.0);
 pub const CTRL_AUTO: (f32, f32, f32, f32) = (324.0, 15.0, 56.0, 22.0);
 pub const CTRL_ACCENT: (f32, f32, f32, f32) = (386.0, 15.0, 62.0, 22.0);
 pub const CTRL_UNDO: (f32, f32, f32, f32) = (454.0, 15.0, 54.0, 22.0);
@@ -99,7 +103,9 @@ pub const CTRL_UNDO: (f32, f32, f32, f32) = (454.0, 15.0, 54.0, 22.0);
 /// Hit-test the Themes header action pills.
 pub fn hit_control(px: f32, py: f32) -> Option<ThemeControl> {
     let inside = |r: (f32, f32, f32, f32)| px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3;
-    if inside(CTRL_AUTO) {
+    if inside(CTRL_STYLE) {
+        Some(ThemeControl::Style)
+    } else if inside(CTRL_AUTO) {
         Some(ThemeControl::Auto)
     } else if inside(CTRL_ACCENT) {
         Some(ThemeControl::Accent)
@@ -464,6 +470,7 @@ fn draw_header_and_search(
         let f = if active { font } else { ui::ui_regular() };
         ui::text_mid_c(canvas, w, h, f, label, (rx + rw * 0.5) * s, (ry + rh * 0.5) * s, ui::Style::new(ui::T_BODY * s, fg));
     };
+    draw_ctrl(canvas, CTRL_STYLE, "Style", false, true);
     draw_ctrl(canvas, CTRL_AUTO, "Auto", is_auto, true);
     draw_ctrl(canvas, CTRL_ACCENT, if accent_hex.is_empty() { "Accent" } else { "Accent•" }, !accent_hex.is_empty(), true);
     draw_ctrl(canvas, CTRL_UNDO, "Undo", false, has_undo);
@@ -643,9 +650,11 @@ fn draw_list_row(
     let s = w as f32 / PANEL_W as f32;
     let (rx, ry, rw, rh) = row_rect(row);
     let cy = ry + rh * 0.5;
-    let _ = (rx, rw, ROW_R);
+    let hover = motion::hover(motion::HOVER_THEMES + row as u32, [rx, ry, rw, rh]);
+    ui::fill_rr_alpha(canvas, w, h, (rx - 8.0) * s, ry * s, (rw + 16.0) * s, rh * s, ROW_R * s,
+                      ui::palette().foreground, 0.055 * hover);
 
-    let name_st = ui::Style::new(ui::T_SUB * s, ui::INK2);
+    let name_st = ui::Style::new(ui::T_SUB * s, ui::mix(ui::ink2(), ui::ink(), hover));
     let max_name_w = (DOT_XS[0] - 20.0) - ROW_NAME_X;
     let pretty = pretty_theme_name(name);
     let reg = ui::ui_regular();

@@ -278,6 +278,7 @@
 //!                    the empty state (count `None`).
 //! ---------------------------------------------------------------------------
 
+use crate::motion;
 use crate::design;
 use fontdue::Font;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -811,9 +812,20 @@ const CC_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 static CC_CACHE: std::sync::OnceLock<std::sync::RwLock<ControlCenterData>> =
     std::sync::OnceLock::new();
 
+/// Set while a test shows data of its own instead of this machine's.
+#[cfg(test)]
+pub(crate) static SAMPLE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) fn show_sample(data: ControlCenterData) {
+    SAMPLE.store(true, Ordering::Relaxed);
+    *CC_CACHE.get_or_init(|| std::sync::RwLock::new(ControlCenterData::video_defaults())).write().unwrap() = data;
+}
+
 /// Request one poll. No permanent polling thread or wakeups while collapsed.
 /// The existing visible-menu timer requests subsequent snapshots via live().
 pub(crate) fn refresh_if_due() {
+    #[cfg(test)]
+    if SAMPLE.load(Ordering::Relaxed) { return; }
     use std::sync::Mutex;
     use std::time::Instant;
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -2534,7 +2546,7 @@ fn draw_icon(
 // ---------------------------------------------------------------------------
 // Procedural icons (no font needed)
 // ---------------------------------------------------------------------------
-fn draw_coffee(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, s: f32, rgb: (u8,u8,u8)) {
+pub(crate) fn draw_coffee(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, s: f32, rgb: (u8,u8,u8)) {
     let ink = [rgb.0, rgb.1, rgb.2];
     design::stroke_rr(canvas, w, h, cx + 4.0*s, cy - 3.0*s, 8.5*s, 9.0*s,
                       4.25*s, 2.3*s, ink, 1.0);
@@ -3259,7 +3271,7 @@ fn draw_bt_submenu(
 /// Pick a recognisable glyph for an output without poking the sound
 /// server: Bluetooth/headphone sinks get headphones, everything else
 /// gets a speaker.
-fn audio_route_icon(route: &AudioRoute) -> &'static str {
+pub fn audio_route_icon(route: &AudioRoute) -> &'static str {
     let s = format!("{} {}", route.name, route.desc).to_ascii_lowercase();
     if s.contains("bluez") || s.contains("headphone") || s.contains("wf-") {
         "headphones"
@@ -3560,7 +3572,11 @@ pub fn draw_controlcenter_panel(
         let active = on && (def.key != Tile::System(ToggleKey::Bluetooth) || data.bluetooth_available);
         let disc_cx = pill.x + 27.0;
         let disc_cy = pill.cy();
-        let bg_a = if active { 0.12 } else { 0.052 };
+        // `lit` runs 0..1 as the tile switches and bounces on the way.
+        let lit = motion::to(motion::CC_TILE + i as u32, active as u8 as f32, motion::POP, 0.004);
+        let on_t = lit.clamp(0.0, 1.0);
+        let hover = motion::hover(motion::HOVER_CC + i as u32, [pill.x, pill.y, pill.w, pill.h]);
+        let bg_a = 0.052 + 0.068 * on_t + 0.045 * hover;
         design::fill_rr_alpha(
             canvas,
             w,
@@ -3573,14 +3589,12 @@ pub fn draw_controlcenter_panel(
             p.foreground,
             bg_a,
         );
-        let glyph_col = if active {
-            design::disc(canvas, w, h, disc_cx * s, disc_cy * s, 17.0 * s, p.accent);
-            p.on_accent
-        } else {
-            design::fill_rr_alpha(canvas, w, h, (disc_cx - 17.0) * s, (disc_cy - 17.0) * s,
-                                  34.0 * s, 34.0 * s, 17.0 * s, p.foreground, 0.065);
-            p.ink2()
-        };
+        design::fill_rr_alpha(canvas, w, h, (disc_cx - 17.0) * s, (disc_cy - 17.0) * s,
+                              34.0 * s, 34.0 * s, 17.0 * s, p.foreground, 0.065 * (1.0 - on_t));
+        // The accent fills the well from its centre.
+        let fill_r = 17.0 * lit.clamp(0.0, 1.14);
+        design::disc_alpha(canvas, w, h, disc_cx * s, disc_cy * s, fill_r * s, p.accent, (on_t * 3.0).min(1.0));
+        let glyph_col = design::mix(p.ink2(), p.on_accent, on_t * 1.6 - 0.3);
         let glyph_rgb = (glyph_col[0], glyph_col[1], glyph_col[2]);
         if def.key == Tile::Caffeine8 {
             draw_coffee(
@@ -3698,7 +3712,8 @@ pub fn draw_controlcenter_panel(
         l.notif_card.h * s,
         PILL_R * s,
         design::palette().foreground,
-        0.04,
+        0.04 + 0.045 * motion::hover(motion::HOVER_CC + 8,
+            [l.notif_card.x, l.notif_card.y, l.notif_card.w, l.notif_card.h]),
     );
     let bell_cx = l.bell_circle.cx();
     let bell_cy = l.bell_circle.cy();
@@ -3776,26 +3791,21 @@ pub fn draw_controlcenter_panel(
     let seg_y = POWER_Y + seg_pad;
     let seg_cy = POWER_Y + POWER_H * 0.5;
     let reg = design::ui_regular();
+    // One thumb that slides between the profiles.
+    let at = motion::to(motion::CC_POWER, level as f32, motion::GLIDE, 0.003);
+    // Leaning into the travel: the thumb widens while it is between stops.
+    let lean = 4.0 * (at - at.round()).abs();
+    let thumb_x = (CC_PAD + seg_pad + at * seg_w - lean).max(CC_PAD + seg_pad - 1.0);
+    let thumb_w = (seg_w + 2.0 * lean).min(CC_PAD + CC_CONTENT_W - seg_pad + 1.0 - thumb_x);
+    design::fill_rr_alpha(canvas, w, h, thumb_x * s, seg_y * s, thumb_w * s, seg_h * s, 13.0 * s, p_col, 0.115);
     for (i, _) in l.power_buttons.iter().enumerate() {
         let sx = CC_PAD + seg_pad + i as f32 * seg_w;
         let cx = sx + seg_w * 0.5;
         let selected = i == level;
-        if selected {
-            design::fill_rr_alpha(
-                canvas,
-                w,
-                h,
-                sx * s,
-                seg_y * s,
-                seg_w * s,
-                seg_h * s,
-                13.0 * s,
-                p_col,
-                0.115,
-            );
-        }
+        let near = (1.0 - (at - i as f32).abs()).clamp(0.0, 1.0);
+        let hover = motion::hover(motion::HOVER_CC + 10 + i as u32, [sx, seg_y, seg_w, seg_h]);
         let f = if selected { ui_font } else { reg };
-        let fg = if selected { design::INK } else { design::INK3 };
+        let fg = design::mix(design::ink3(), design::ink(), near.max(hover * 0.6));
         design::text_mid_c(
             canvas,
             w,
@@ -3850,10 +3860,12 @@ fn draw_slider(
     let bar_h = THUMB_D * s;
     let bar_y = track.cy() * s - bar_h * 0.5;
     if let Some(level) = level {
+        // The bar follows a drag closely; the number is always the real level.
         let level = level.clamp(0.0, 1.0);
+        let shown = motion::to(motion::CC_SLIDER + track.y as u32 % 256, level, motion::TRACK, 0.001);
         draw_tabular_pct(canvas, w, h, ui_font, (level * 100.0).round() as i32,
                          right, label_cy, readout);
-        design::slider_bar(canvas, w, h, track.x * s, bar_y, track.w * s, bar_h, level);
+        design::slider_bar(canvas, w, h, track.x * s, bar_y, track.w * s, bar_h, shown);
     } else {
         design::text_mid_r(canvas, w, h, ui_font, "—", right, label_cy, readout);
         design::fill_rr_alpha(canvas, w, h, track.x * s, (track.cy()-2.75) * s,

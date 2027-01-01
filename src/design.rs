@@ -9,8 +9,10 @@
 //! Pure raster code on premultiplied Argb8888 (BGRA byte order) canvases,
 //! with `alpha = (0.5 - sdf).clamp(0, 1)`.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::theme_engine::ThemePalette;
 
@@ -20,8 +22,70 @@ fn palette_slot() -> &'static RwLock<ThemePalette> {
     ACTIVE_PALETTE.get_or_init(|| RwLock::new(ThemePalette::ocean_glass_fallback()))
 }
 
+/// A change of wallpaper, on its way from one skin to the next. Only the
+/// thread that draws sees the steps in between; `ACTIVE_PALETTE` is the goal.
+struct Reskin {
+    from: ThemePalette,
+    to: ThemePalette,
+    shown: ThemePalette,
+    since: Instant,
+    /// Set while under way. A panel closed halfway stops asking, and then the
+    /// goal counts.
+    seen: Option<Instant>,
+}
+const RESKIN: Duration = Duration::from_millis(520);
+
+thread_local! {
+    static SKIN: RefCell<Option<Reskin>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    static VERBATIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every colour taken as given, not as a token of the palette.
+pub fn verbatim<R>(f: impl FnOnce() -> R) -> R {
+    let before = VERBATIM.replace(true);
+    let r = f();
+    VERBATIM.set(before);
+    r
+}
+
+/// Start of a frame of an open panel. Returns true while the skin changes.
+/// With `settle` the goal is taken at once.
+pub fn step_skin(now: Instant, settle: bool) -> bool {
+    let goal = palette_slot().read().unwrap_or_else(|e| e.into_inner()).clone();
+    SKIN.with_borrow_mut(|skin| {
+        let Some(k) = skin.as_mut().filter(|_| !settle) else {
+            *skin = Some(Reskin { from: goal.clone(), to: goal.clone(), shown: goal, since: now, seen: None });
+            return false;
+        };
+        if k.to != goal {
+            *k = Reskin { from: k.shown.clone(), to: goal, shown: k.shown.clone(), since: now, seen: Some(Instant::now()) };
+        }
+        if k.seen.is_none() {
+            return false;
+        }
+        let t = now.saturating_duration_since(k.since).as_secs_f32() / RESKIN.as_secs_f32();
+        if t >= 1.0 {
+            k.shown = k.to.clone();
+            k.seen = None;
+            return false;
+        }
+        k.seen = Some(Instant::now());
+        k.shown = k.from.towards(&k.to, smoothstep(0.0, 1.0, t));
+        true
+    })
+}
+
 /// Snapshot the live active semantic palette once per draw call.
 pub fn palette() -> ThemePalette {
+    let changing = SKIN.with_borrow(|k| {
+        k.as_ref().filter(|k| k.seen.is_some_and(|t| t.elapsed() < Duration::from_millis(250))).map(|k| k.shown.clone())
+    });
+    if let Some(p) = changing {
+        return p;
+    }
     palette_slot().read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -51,6 +115,9 @@ pub fn green() -> [u8; 3] { palette().success }
 pub fn amber() -> [u8; 3] { palette().warning }
 pub fn red() -> [u8; 3] { palette().error }
 pub fn shadow() -> [u8; 3] { palette().shadow }
+/// The wallpaper's own colour, and the one that answers it.
+pub fn lead() -> [u8; 3] { palette().lead }
+pub fn second() -> [u8; 3] { palette().second }
 
 /// Embedded static Inter UI Regular (wght 450, opsz 14, SIL OFL 1.1, ~41 KB).
 pub fn ui_regular() -> &'static fontdue::Font {
@@ -101,7 +168,7 @@ pub fn spectrum_bar(
 /// Identity when `p.is_obsidian` is true, so classic solid black stays exact.
 #[inline]
 pub fn resolve_rgb(rgb: [u8; 3], p: &ThemePalette) -> [u8; 3] {
-    if p.is_obsidian {
+    if p.is_obsidian || VERBATIM.get() {
         return rgb;
     }
     match rgb {
@@ -177,6 +244,17 @@ pub const SURF1_BOT: [u8; 3] = SURF1;
 pub const SURF2: [u8; 3] = [28; 3];
 pub const SURF2_TOP: [u8; 3] = SURF2;
 pub const SURF2_BOT: [u8; 3] = SURF2;
+
+pub fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
+}
+
+/// Lift a colour until it reads as light on black, keeping its hue.
+pub fn luminous(c: [u8; 3]) -> [u8; 3] {
+    let luma = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+    mix(c, [255; 3], ((150.0 - luma) / (255.0 - luma).max(1.0)).max(0.0))
+}
 
 /// Type scale (logical px).
 pub const T_TITLE: f32 = 17.0;
@@ -653,6 +731,82 @@ fn blend(canvas: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgb: [u8; 3], cov: f
     blend_px(canvas, w, h, x, y, rgb, cov);
 }
 
+/// Paint a second look of a control and keep it only where `mask` says so.
+/// `rect` (device px) bounds everything `top` touches. Text and icons change
+/// colour exactly along the moving edge, because both looks are fully drawn.
+pub fn reveal(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: [f32; 4],
+    mask: impl Fn(f32, f32) -> f32,
+    top: impl FnOnce(&mut [u8]),
+) {
+    let x0 = (rect[0].floor() as i32).clamp(0, w as i32) as usize;
+    let y0 = (rect[1].floor() as i32).clamp(0, h as i32) as usize;
+    let x1 = ((rect[0] + rect[2]).ceil() as i32).clamp(x0 as i32, w as i32) as usize;
+    let y1 = ((rect[1] + rect[3]).ceil() as i32).clamp(y0 as i32, h as i32) as usize;
+    let (row, stride) = ((x1 - x0) * 4, w as usize * 4);
+    let mut under = Vec::with_capacity(row * (y1 - y0));
+    for y in y0..y1 {
+        under.extend_from_slice(&canvas[y * stride + x0 * 4..][..row]);
+    }
+    top(canvas);
+    for y in y0..y1 {
+        let line = &mut canvas[y * stride + x0 * 4..][..row];
+        let below = &under[(y - y0) * row..][..row];
+        for (i, (px, old)) in line.chunks_exact_mut(4).zip(below.chunks_exact(4)).enumerate() {
+            let keep = (mask((x0 + i) as f32 + 0.5, y as f32 + 0.5).clamp(0.0, 1.0) * 256.0) as i32;
+            if keep >= 256 {
+                continue;
+            }
+            for k in 0..4 {
+                px[k] = (old[k] as i32 + (((px[k] as i32 - old[k] as i32) * keep) >> 8)) as u8;
+            }
+        }
+    }
+}
+
+/// Mask for `reveal`: colour spreading from `from` until it covers `rect`.
+/// The edge ripples while it travels and is gone at both ends.
+pub fn flood(rect: [f32; 4], from: (f32, f32), t: f32, s: f32) -> impl Fn(f32, f32) -> f32 {
+    let far = |a: f32, lo: f32, len: f32| (a - lo).max(lo + len - a);
+    let reach = far(from.0, rect[0], rect[2]).hypot(far(from.1, rect[1], rect[3])) + 6.0 * s;
+    let r = reach * t;
+    let wave = 5.0 * s * (4.0 * t * (1.0 - t)).clamp(0.0, 1.0);
+    move |x, y| {
+        let (dx, dy) = (x - from.0, y - from.1);
+        let d = dx.hypot(dy);
+        if (d - r).abs() > wave + 1.0 {
+            return if d < r { 1.0 } else { 0.0 };
+        }
+        let a = dy.atan2(dx);
+        r + wave * (0.6 * (5.0 * a + 9.0 * t).sin() + 0.4 * (3.0 * a - 6.0 * t).sin()) - d + 0.5
+    }
+}
+
+/// A disc with a scalloped edge: a circle at `depth` 0, a cookie at 1.
+#[allow(clippy::too_many_arguments)]
+pub fn cookie(canvas: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, r: f32, depth: f32, turn: f32, rgb: [u8; 3]) {
+    if depth <= 0.01 {
+        disc_raw(canvas, w, h, cx, cy, r, rgb);
+        return;
+    }
+    let m = r + 1.0;
+    for y in (cy - m).floor() as i32..(cy + m).ceil() as i32 {
+        for x in (cx - m).floor() as i32..(cx + m).ceil() as i32 {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let d = dx.hypot(dy);
+            let edge = if d < r * 0.8 {
+                r
+            } else {
+                r * (1.0 - 0.06 * depth * (1.0 - (9.0 * (dy.atan2(dx) + turn)).cos()))
+            };
+            blend(canvas, w, h, x, y, rgb, (edge - d + 0.5).clamp(0.0, 1.0));
+        }
+    }
+}
+
 /// Fill a rounded rect.
 pub fn fill_rr(
     canvas: &mut [u8],
@@ -902,6 +1056,21 @@ pub fn slider_bar(
     rh: f32,
     level: f32,
 ) {
+    slider_bar_tinted(canvas, w, h, x, y, rw, rh, level, ink());
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn slider_bar_tinted(
+    canvas: &mut [u8],
+    w: u32,
+    h: u32,
+    x: f32,
+    y: f32,
+    rw: f32,
+    rh: f32,
+    level: f32,
+    fill: [u8; 3],
+) {
     let lv = level.clamp(0.0, 1.0);
     // Clean native capsule slider: smooth 6 px track + subtle circular thumb.
     let track_h = rh * 0.46;
@@ -915,7 +1084,7 @@ pub fn slider_bar(
         .clamp(x + thumb_r, x + rw - thumb_r);
     let fill_w = (tx - x).clamp(0.0, rw);
     if fill_w > 0.5 {
-        fill_rr(canvas, w, h, x, track_y, fill_w, track_h, r, p.foreground);
+        fill_rr(canvas, w, h, x, track_y, fill_w, track_h, r, fill);
     }
     disc_raw(canvas, w, h, tx, ty, thumb_r, p.foreground);
 }
