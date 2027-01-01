@@ -697,6 +697,9 @@ pub fn apply_wallpaper(filename: &str) -> Result<String, String> {
         return Err(format!("library image missing: {}", src.display()));
     }
     let dst = wallpaper_png_path();
+    if let Some(dir) = dst.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("no folder for the wallpaper: {e}"))?;
+    }
     let bak = dst.with_file_name("wallpaper.png.bak-iter36");
     if !bak.exists() {
         let _ = std::fs::copy(&dst, &bak);
