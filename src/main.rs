@@ -7771,7 +7771,10 @@ impl Island {
         // 258x35 hard-edged transparent rectangle through the open
         // panel (owner-reported live: "cubic and doesn't fit").
         // TrayMenu keeps the pill-row over wallpaper (panel hangs below).
-        let pill_on_top = (self.state == IslandState::Collapsed && !draw_liquid_2x) || self.state == IslandState::TrayMenu;
+        // A menu on its way out draws the pill itself, at the scale of its own
+        // image: stamped over it at 2x, the pill showed twice at 150%.
+        let pill_on_top = !native_menu
+            && ((self.state == IslandState::Collapsed && !draw_liquid_2x) || self.state == IslandState::TrayMenu);
         // Dictation draws its own top-row capsule (waveform, spinner,
         // tick) directly at 2x. Re-painting the clock pill here wipes
         // those glyphs, so dictation must never take this override.
